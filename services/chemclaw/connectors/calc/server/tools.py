@@ -7,7 +7,7 @@ makes a repeat call free and idempotent, which is why these are tools on a conne
 in-memory store.
 
 Running here rather than in the agent's process is what takes `tblite` and the calculation store's
-driver out of the chat service's image (D-109): a calculation's dependencies are the calculator's
+driver out of the chat service's image (D-110): a calculation's dependencies are the calculator's
 business, and this capability scales on its own.
 """
 
