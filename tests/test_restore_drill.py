@@ -22,6 +22,7 @@ from chemclaw.core.erasure_ledger import ErasureRecord
 from chemclaw.core.restore_check import Check, Snapshot
 from chemclaw.kg.note import _CALC_REF
 from chemclaw.science.calc.store import CalculationKey
+from tests.emulation import skip_in_job_container
 
 #: The head of the skip reason an absent Docker daemon produces, counted by `tests/conftest.py`.
 DOCKER_SKIP = "Docker unavailable"
@@ -209,6 +210,7 @@ def _labelled(run_id: str) -> str:
     return out.strip()
 
 
+@skip_in_job_container
 @pytest.mark.timeout(900)
 def test_the_drill_restores_a_backup_to_its_marker() -> None:
     """The whole drill, against a real Postgres and a real Temporal, in containers of its own.
