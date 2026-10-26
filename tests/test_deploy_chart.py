@@ -24,6 +24,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.emulation import skip_under_rosetta
+
 CHART = Path(__file__).resolve().parents[1] / "deploy" / "helm" / "chemclaw"
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 TEMPLATES = sorted((CHART / "templates").glob("*.yaml"))
@@ -5832,6 +5834,7 @@ _PTH_INJECTORS = ("COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG")
 
 
 @pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="needs a Linux /proc")
+@skip_under_rosetta
 def test_a_warm_parse_forkserver_still_costs_what_this_budget_was_derived_against() -> None:
     """The constant the chart rests on is re-measured here, against the shipped preload list.
 
