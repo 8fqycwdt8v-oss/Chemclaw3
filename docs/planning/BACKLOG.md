@@ -29,6 +29,12 @@ Provenance for older rows: `docs/archive/findings-2026-08.md` and git history.
 
 ### Operating it
 
+- [ ] **The native macOS four-repo lane dies on a healthy Postgres: `lane_preconditions` runs the host's `pg_isready`** [S] — a Mac without libpq client tools (Docker's Postgres up and healthy) fails "postgres is not up";
+  when the compose stack answers, ask the container (`docker exec … pg_isready`) instead; `infra/live/processes.sh::lane_preconditions`.
+- [ ] **A second `bootstrap.sh up` strips the ownership marker of a compose stack the lane itself created** [S] — a first `up` that fails after the containers exist, then a retry, finds them, deletes `.live/compose-owned`, and the storm's Postgres-bounce and broker-outage checks refuse as "adopted"; keep the marker or say that `down` plus `up` re-owns the stack; `infra/live/bootstrap.sh::compose_owned`.
+- [ ] **`pyexec` cannot pass its readiness probe when the lane runs natively on macOS** [S] — the sandbox's `RLIMIT_AS` raises `ValueError: current limit exceeds maximum limit` on Darwin, so the full-fleet bring-up fails at `pyexec` unless `CHEMCLAW_CONNECTORS_ENABLED` leaves it out;
+  skip it on Darwin in `infra/live/processes.sh::fleet_bundle_names` with a log line, or point macOS runs at the Linux lane (`make live-up`); the limit lives in the fleet repo's pyexec `engine/runner.py`.
+
 - [ ] **Backend RPC is built but off: `calc_transport` defaults to `mcp`** [M] — flip after the in-cluster `make bench-backend-rpc` (cache-hit p50 ≤ 10 ms), a cluster run on `rpc` that proves no hop with a shorter idle or read timeout (mesh sidecar, load balancer, ingress at 60 s) cuts a long call, and a decision on `/rpc` having no `cancel_on_timeout` counterpart; then delete the MCP path for backends:
   `core/mcp_session.py` (`open_session`, `cancel_on_timeout`, `short_connect_client`, `invoke`), `connectors/calc/remote.py::_open_transport`, `ingest/labels/labeller.py::_open_transport`, `core/backend_rpc.py::BackendSession`, the `calc_transport` setting and `tests/test_backend_rpc_fleet.py`'s MCP arms.
 - [ ] **Core does not pin that a backend's non-finite answer is a refusal on both transports** [S] — the fleet kit refuses it (`D-2026-10-23-a-non-finite-answer-is-a-refusal`, Chemclaw3-mcp#179) and pins it itself;
