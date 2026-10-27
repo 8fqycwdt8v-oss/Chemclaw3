@@ -7,6 +7,7 @@ x86-64 Linux, which these budgets were derived on, still runs them unchanged; th
 emulation so a skip here is never mistaken for a guard that is absent.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -30,12 +31,13 @@ skip_under_rosetta = pytest.mark.skipif(
 
 #: The restore drill publishes its containers on the Docker host's loopback and probes them from
 #: the test process. Inside a job container the Docker daemon is another host (a VM), so that
-#: loopback is not this process's and the drill cannot reach what it started. Native hosts and VMs
-#: run it unchanged.
+#: loopback is not this process's and the drill cannot reach what it started, unless the job says
+#: where to publish and how to connect (`CHEMCLAW_DRILL_BIND_HOST`, `CHEMCLAW_DRILL_CONNECT_HOST`).
+#: Native hosts, VMs and jobs that set both run it.
 skip_in_job_container = pytest.mark.skipif(
-    Path("/.dockerenv").exists(),
+    Path("/.dockerenv").exists() and not os.environ.get("CHEMCLAW_DRILL_CONNECT_HOST"),
     reason=(
-        "inside a container: the drill probes ports published on the Docker host's loopback, which "
-        "is not this container's loopback"
+        "inside a container without CHEMCLAW_DRILL_CONNECT_HOST: the drill probes ports published "
+        "on the Docker host's loopback, which is not this container's loopback"
     ),
 )
