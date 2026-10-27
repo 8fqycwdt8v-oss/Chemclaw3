@@ -13,15 +13,24 @@ from pathlib import Path
 import pytest
 
 
-def _under_rosetta() -> bool:
+def running_under_rosetta() -> bool:
     try:
         return "VirtualApple" in Path("/proc/cpuinfo").read_text()
     except OSError:  # pragma: no cover - no procfs, so no Linux emulation to detect
         return False
 
 
+#: What a warm parse forkserver's resident size grows by under Rosetta, in MiB.
+#:
+#: Measured 2026-10-27 on the Gitea runner's Docker VM (Apple silicon, Rosetta): 133.3 MiB against
+#: the 122 MiB native ceiling, so +11.3. The ceiling's own note says the base reading differs by a
+#: few MiB between hosts for the same closure (anonymous pages). Rounded up to leave room for the
+#: spread between runs. A closure that grows (pandas, `chemclaw.core.chem`, the agent graph) still
+#: goes red.
+ROSETTA_RSS_ALLOWANCE_MIB = 20
+
 skip_under_rosetta = pytest.mark.skipif(
-    _under_rosetta(),
+    running_under_rosetta(),
     reason=(
         "x86-64 code translated by Apple's Rosetta: its mappings change the resident size and the "
         "address space this memory budget was derived against on native x86-64 Linux"

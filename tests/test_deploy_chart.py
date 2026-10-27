@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.emulation import skip_under_rosetta
+from tests.emulation import ROSETTA_RSS_ALLOWANCE_MIB, running_under_rosetta
 
 CHART = Path(__file__).resolve().parents[1] / "deploy" / "helm" / "chemclaw"
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -5834,7 +5834,6 @@ _PTH_INJECTORS = ("COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG")
 
 
 @pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="needs a Linux /proc")
-@skip_under_rosetta
 def test_a_warm_parse_forkserver_still_costs_what_this_budget_was_derived_against() -> None:
     """The constant the chart rests on is re-measured here, against the shipped preload list.
 
@@ -5863,10 +5862,13 @@ def test_a_warm_parse_forkserver_still_costs_what_this_budget_was_derived_agains
         f"shape. stdout={child.stdout!r} stderr={child.stderr[-2000:]!r}"
     )
     measured = int(reading[-1]) / 1024
+    ceiling = FORKSERVER_RSS_CEILING_MIB + (
+        ROSETTA_RSS_ALLOWANCE_MIB if running_under_rosetta() else 0
+    )  # translated x86-64 holds more anonymous pages for the same closure
     split = " ".join(reading[:-1]) or "no decomposition reported"
-    assert measured <= FORKSERVER_RSS_CEILING_MIB, (
+    assert measured <= ceiling, (
         f"a warm parse forkserver is resident at {measured:.1f} MiB where the budget above was "
-        f"derived against a closure measured at {FORKSERVER_RSS_CEILING_MIB}. Whatever grew "
+        f"derived against a closure measured at {ceiling}. Whatever grew "
         "`isolate._PRELOAD`'s closure has moved what every front door and every background worker "
         "costs its node, and `FORKSERVER_POD_COST_MIB` — with `resources.service` and "
         f"`resources.worker` under it — needs re-deriving before it ships. Decomposition: {split} "
