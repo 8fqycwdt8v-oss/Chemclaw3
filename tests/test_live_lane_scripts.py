@@ -691,6 +691,48 @@ def test_bootstrap_adopts_services_that_already_answer_instead_of_provisioning(
     assert "adopting" in done.stdout
 
 
+def _sampling_probe(**env: str) -> subprocess.CompletedProcess[str]:
+    """Run `sampling_tools_on_path` in a subshell, then print the PATH head and the xtb engine."""
+    script = (
+        'die() { echo "DIE $*" >&2; exit 1; }\n'
+        f"{_function(_PROCESSES, 'sampling_tools_on_path')}"
+        '( sampling_tools_on_path && echo "${PATH%%:*}|${CHEMCLAW_XTB_ENGINE:-}" )\n'
+    )
+    return subprocess.run(
+        ["bash", "-c", script],
+        env=_clean_env(PATH="/usr/bin:/bin", **env),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_calc_server_is_started_with_the_sampling_tools_on_its_path(tmp_path: Path) -> None:
+    """`crest` is not on a developer's PATH; the lane names the directory that holds it."""
+    _stub(tmp_path, "crest", "exit 0")
+    done = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"{tmp_path}|tblite"
+    named = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path), CHEMCLAW_XTB_ENGINE="xtb")
+    assert named.stdout.strip() == f"{tmp_path}|xtb", "the pin must not override a stated engine"
+
+
+def test_a_sampling_directory_without_crest_is_refused_and_an_unset_one_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A wrong path must not read as a lane that has CREST; no setting leaves the PATH alone."""
+    refused = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path))
+    assert refused.returncode != 0
+    assert "holds no executable crest" in refused.stderr
+    untouched = _sampling_probe()
+    assert untouched.stdout.strip() == "/usr/bin|"
+
+
+def test_the_sampling_directory_survives_a_restart_from_another_shell() -> None:
+    """A restart of the calc server must find the same CREST the first start did."""
+    assert "CHEMCLAW_LIVE_SAMPLING_BIN" in _listed("LANE_ENV_VARS")
+
+
 # ------------------------------------------------------------------------ the configured backends
 
 
@@ -735,6 +777,7 @@ def _start_backend(tmp_path: Path, name: str, *, served: bool = False, **env: st
         f"MCP_REPO={fleet}\n"
         "BACKEND_TOKEN_VARS=()\n"
         f"{_function(_PROCESSES, 'backend_address')}{_function(_PROCESSES, 'start_backend')}"
+        f"{_function(_PROCESSES, 'sampling_tools_on_path')}"
         f"start_backend {name} {sys.executable} /fleet/python\n"
         'echo "TOKENS ${BACKEND_TOKEN_VARS[*]} = ${CHEMCLAW_RXNLABEL_TOKEN:-unset}"\n'
     )

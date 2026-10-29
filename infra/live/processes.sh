@@ -412,6 +412,23 @@ for name, (_bundle, manifest) in sorted(discovered().items()):
 PY
 }
 
+# Put `crest` and `xtb` on the PATH of a fleet server the lane is about to start.
+#
+# The calc server shells out to both (`search_conformer_ensemble` and the three other CREST searches
+# refuse without the binary), and the image ships them from conda-forge, which has no PyPI
+# equivalent. A host without them on its PATH names the directory that holds them in
+# `CHEMCLAW_LIVE_SAMPLING_BIN` (a micromamba prefix's `bin/` works on macOS arm64). `xtb`'s own
+# engine is pinned to `tblite` as in the image, because `auto` would switch to the binary the moment
+# it is on the PATH and re-key every cached calculation. Run inside the server's subshell, so
+# nothing leaks into the lane's own environment.
+sampling_tools_on_path() {
+  [ -n "${CHEMCLAW_LIVE_SAMPLING_BIN:-}" ] || return 0
+  [ -x "$CHEMCLAW_LIVE_SAMPLING_BIN/crest" ] \
+    || die "CHEMCLAW_LIVE_SAMPLING_BIN=$CHEMCLAW_LIVE_SAMPLING_BIN holds no executable crest"
+  export PATH="$CHEMCLAW_LIVE_SAMPLING_BIN:$PATH"
+  export CHEMCLAW_XTB_ENGINE="${CHEMCLAW_XTB_ENGINE:-tblite}"
+}
+
 start_fleet_bundles() {
   local python="$1" fleet_python="$2"
 
@@ -449,7 +466,7 @@ bundles that $MCP_REPO/manifests does not publish. Is CHEMCLAW_MCP_REPO the righ
 This lane owns every fleet bundle this repository declares an endpoint for; the four-repo lane
 reaches them by calling this script, so nothing should be starting them twice. Stop the other server, or run \`make live-e2e-full-stack\`."
     fi
-    ( cd "$MCP_REPO" && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
+    ( cd "$MCP_REPO" && sampling_tools_on_path && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
         --host 127.0.0.1 --port "$port" )
     wait_for "$name" "http://127.0.0.1:$port/healthz"
     CHEMCLAW_CONNECTOR_URLS="$("$python" - "$CHEMCLAW_CONNECTOR_URLS" "$name" "$port" <<'PY'
@@ -535,7 +552,7 @@ This lane owns the $name backend; the four-repo lane reaches it by calling this 
 should be starting it twice. Stop the other server, or run \`make live-e2e-full-stack\`."
   fi
 
-  ( cd "$MCP_REPO" && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
+  ( cd "$MCP_REPO" && sampling_tools_on_path && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
       --host 127.0.0.1 --port "$port" )
   wait_for "$name" "http://127.0.0.1:$port/healthz"
 }
