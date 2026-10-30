@@ -9,10 +9,26 @@ corpus is a lower bound, and the drain does not proceed uniformly across reactio
 corpus-wide coverage would mislead.
 """
 
+import re
+
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from chemclaw.science.labels.records import CorpusCoverage, ReactionLabel
 from chemclaw.science.labels.vocabulary import SpeciesRole
+
+
+def name_key(name: str) -> str:
+    """`name` as lower-case alphanumeric words joined by single spaces, for `name_matches`."""
+    return " ".join(re.findall(r"[a-z0-9]+", name.lower()))
+
+
+def name_matches(stored: str | None, wanted: str) -> bool:
+    """Whether the stored reaction name contains `wanted` as whole words, ignoring case/punctuation.
+
+    The SQL twin in `store._facet_sql` applies the same rule to the same normalisation.
+    """
+    key = name_key(wanted)
+    return bool(key) and f" {key} " in f" {name_key(stored or '')} "
 
 
 class Facet(BaseModel):
@@ -25,7 +41,13 @@ class Facet(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     named_reaction: str | None = Field(
-        default=None, description="Exact match on the stored name, case-insensitive."
+        default=None,
+        description=(
+            "The stored name must contain this name as whole words, ignoring case and punctuation: "
+            "`Buchwald-Hartwig` selects `N-arylation (Buchwald-Hartwig/Ullmann-Goldberg)`. A "
+            "namer's labels are long and spelled its own way, so an exact match answered 0 "
+            "reactions to the name a chemist would type."
+        ),
     )
     rxno_id: str | None = Field(
         default=None,

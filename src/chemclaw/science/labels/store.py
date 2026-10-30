@@ -33,7 +33,14 @@ from psycopg.rows import TupleRow
 from chemclaw.core import db
 from chemclaw.core.config import settings
 from chemclaw.core.errors import ChemclawError
-from chemclaw.science.labels.facets import AgentCount, Facet, FacetSelection, FrequencyReport
+from chemclaw.science.labels.facets import (
+    AgentCount,
+    Facet,
+    FacetSelection,
+    FrequencyReport,
+    name_key,
+    name_matches,
+)
 from chemclaw.science.labels.records import CorpusCoverage, ReactionLabel, SpeciesLabel
 from chemclaw.science.labels.vocabulary import SpeciesRole
 
@@ -762,8 +769,13 @@ def _facet_sql(facet: Facet) -> tuple[str, dict[str, Any]]:
         params["rk_sources"] = [source for source, _ in pairs]
         params["rk_ids"] = [reaction_id for _, reaction_id in pairs]
     if facet.named_reaction:
-        clauses.append("lower(r.named_reaction) = lower(%(named)s)")
-        params["named"] = facet.named_reaction
+        # Whole-word containment on the normalised name, the SQL form of `facets.name_matches`; the
+        # key holds only [a-z0-9 ], so it carries no LIKE metacharacter.
+        clauses.append(
+            "(' ' || btrim(regexp_replace(lower(r.named_reaction), '[^a-z0-9]+', ' ', 'g')) "
+            "|| ' ') LIKE %(named_like)s"
+        )
+        params["named_like"] = f"% {name_key(facet.named_reaction)} %"
     if facet.rxno_id:
         clauses.append("r.rxno_id = %(rxno)s")
         params["rxno"] = facet.rxno_id
@@ -811,7 +823,7 @@ def _in_scope(row: ReactionLabel, facet: Facet) -> bool:
 
 def _matches(row: ReactionLabel, facet: Facet) -> bool:
     """Whether a labelled row satisfies every narrowing the facet sets."""
-    if facet.named_reaction and (row.named_reaction or "").lower() != facet.named_reaction.lower():
+    if facet.named_reaction and not name_matches(row.named_reaction, facet.named_reaction):
         return False
     if facet.rxno_id and row.rxno_id != facet.rxno_id:
         return False
