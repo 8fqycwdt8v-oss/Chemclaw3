@@ -36,6 +36,22 @@ def test_server_advertises_the_reaction_tools() -> None:
     assert "reaction_smiles" in tools_by_name["similar_reactions"].inputSchema["properties"]
 
 
+def _held(*refs: tuple[str, str]) -> InMemoryReactionRecordStore:
+    """A record store holding one structured, current record for each `(source, reaction_id)`.
+
+    The tool serves a fingerprint hit only when its record is held (`servable`), so a test that
+    expects a hit served must say which records exist.
+    """
+    records = InMemoryReactionRecordStore()
+    for source, reaction_id in refs:
+        asyncio.run(
+            records.record(
+                [ReactionRecord(reaction_id=reaction_id, body="b", source="eln")], source
+            )
+        )
+    return records
+
+
 def _structured(
     store: InMemoryFingerprintStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -97,7 +113,7 @@ def test_a_hit_still_carries_its_note_id_through_the_new_envelope(
     store = InMemoryFingerprintStore(definition=reaction_definition())
     asyncio.run(store.add(record_for_reaction("rxn-1", _ESTER_ETHYL)))
 
-    payload = _structured(store, monkeypatch)
+    payload = _structured(store, monkeypatch, _held(("", "rxn-1")))
 
     assert [hit["id"] for hit in payload["hits"]] == ["reaction-rxn-1"]
     assert payload["index_empty"] is False
@@ -112,7 +128,7 @@ def test_the_identical_reaction_scores_a_perfect_similarity(
     asyncio.run(store.add(record_for_reaction("rxn-1", _ESTER_ETHYL)))
     asyncio.run(store.add(record_for_reaction("rxn-2", _HALOGENATION)))
 
-    payload = _structured(store, monkeypatch)
+    payload = _structured(store, monkeypatch, _held(("", "rxn-1"), ("", "rxn-2")))
 
     assert payload["hits"][0]["id"] == "reaction-rxn-1"
     assert payload["hits"][0]["similarity"] == 1.0
@@ -170,9 +186,35 @@ def test_two_sites_behind_one_entry_id_are_cited_apart(monkeypatch: pytest.Monke
             )
         )
 
-    payload = _structured(store, monkeypatch)
+    payload = _structured(
+        store, monkeypatch, _held(("site-alpha", "EXP-9001"), ("site-beta", "EXP-9001"))
+    )
 
     assert sorted(hit["id"] for hit in payload["hits"]) == [
         "reaction-site-alpha.EXP-9001",
         "reaction-site-beta.EXP-9001",
     ], "two sites behind one entry id are still cited by one id, which resolves to neither run"
+
+
+def test_a_fingerprint_hit_with_no_record_is_not_served_as_a_precedent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit whose record is not held is not cited: `expand_note` would refuse its id.
+
+    Two reactions are indexed and only one has a record (the other's write has not landed), so the
+    assertion is a difference, and the served id is checked to resolve the way a chemist's next call
+    does.
+    """
+    store = InMemoryFingerprintStore(definition=reaction_definition())
+    asyncio.run(store.add(record_for_reaction("rxn-held", _ESTER_ETHYL)))
+    asyncio.run(
+        store.add(record_for_reaction("rxn-unrecorded", _ESTER_ETHYL.replace("CCO", "CCCO")))
+    )
+
+    payload = _structured(store, monkeypatch, _held(("", "rxn-held")))
+
+    served = [hit["id"] for hit in payload["hits"]]
+    assert served == ["reaction-rxn-held"], (
+        "a fingerprint with no record behind it was served as a precedent `expand_note` refuses"
+    )
+    assert payload["index_empty"] is False

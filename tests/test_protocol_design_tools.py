@@ -23,7 +23,7 @@ from chemclaw.core.turn_text import (
     reset_current_user_texts,
     set_current_user_texts,
 )
-from chemclaw.ingest.eln.records import InMemoryReactionRecordStore
+from chemclaw.ingest.eln.records import InMemoryReactionRecordStore, ReactionRecord
 from chemclaw.protocols.models import (
     ChargeLine,
     EvidenceRef,
@@ -1058,6 +1058,17 @@ def _hit(record_id: str, similarity: float = 0.9) -> Match:
     return Match(id=record_id, label="a coupling", similarity=similarity)
 
 
+def _holding(*reaction_ids: str) -> InMemoryReactionRecordStore:
+    """A record store holding a structured, current record for each of `reaction_ids`."""
+    records = InMemoryReactionRecordStore()
+    asyncio.run(
+        records.record(
+            [ReactionRecord(reaction_id=one, body="b", source="eln") for one in reaction_ids], ""
+        )
+    )
+    return records
+
+
 def test_a_precedent_the_design_already_cites_is_not_reported_as_uncited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1073,8 +1084,9 @@ def test_a_precedent_the_design_already_cites_is_not_reported_as_uncited(
         ],
     )
     monkeypatch.setattr(tools, "default_reaction_store", lambda: object())
-    # Holds neither run, so neither is withheld: what is dropped here is the citation alone.
-    monkeypatch.setattr(tools, "default_record_store", InMemoryReactionRecordStore)
+    # Holds both runs, so neither is unservable: what is dropped here is the citation alone.
+    records = _holding("ord-9f2", "ord-aaa")
+    monkeypatch.setattr(tools, "default_record_store", lambda: records)
     monkeypatch.setattr(
         tools,
         "find_similar_reactions",
@@ -1143,3 +1155,29 @@ def test_an_unreachable_index_is_counted_rather_than_failing_the_draft(
 async def _resolved(value: object) -> object:
     """An awaitable of an already-known value — the search is async, these tests are not."""
     return value
+
+
+def test_a_hit_with_no_record_is_not_offered_as_uncited_precedent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fingerprint whose record is not held is not offered: its citation would not resolve.
+
+    Two hits, one recorded: the offer is the recorded one, so the absence is a difference.
+    """
+    design = ExperimentDesign(
+        request=ExperimentRequest(title="SM-3", goal="couple it", reaction_smiles="CC>>CCO")
+    )
+    records = _holding("ord-held")
+    monkeypatch.setattr(tools, "default_reaction_store", lambda: object())
+    monkeypatch.setattr(tools, "default_record_store", lambda: records)
+    monkeypatch.setattr(
+        tools,
+        "find_similar_reactions",
+        lambda store, smiles: _resolved(_search([_hit("ord-held"), _hit("ord-unrecorded")])),
+    )
+
+    found = asyncio.run(tools.uncited_precedent(design))
+
+    assert [one.id for one in found] == ["ord-held"], (
+        "a hit the record store does not hold was offered as precedent a design could cite"
+    )

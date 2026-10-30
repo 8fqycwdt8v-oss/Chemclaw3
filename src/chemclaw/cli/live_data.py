@@ -636,7 +636,7 @@ async def check_citation_only_is_not_structure_searchable(
 
     Asked of the tables, not a search: zero `reaction_fingerprints` and `reaction_labels` rows is
     the claim itself. A row predating an amendment to citation-only is not visible here;
-    `ReactionRecordStore.structurally_withheld` keeps such a row unserved.
+    `ReactionRecordStore.servable` keeps such a row unserved.
     """
     ids = [
         reaction.reaction_id

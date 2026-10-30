@@ -511,7 +511,7 @@ def test_the_memory_corpus_leaves_citation_only_records_out_and_stays_complete(
 
 
 async def test_the_durable_store_keeps_the_tier_and_withholds_it_from_structure_search() -> None:
-    """`110`'s column round-trips, the upsert moves it, and `structurally_withheld` reads it."""
+    """`110`'s column round-trips, the upsert moves it, and `servable` reads it."""
     await migrated_db_or_skip()
     store = PostgresReactionRecordStore()
     source = "tier-test-source"
@@ -528,7 +528,7 @@ async def test_the_durable_store_keeps_the_tier_and_withholds_it_from_structure_
     read = await store.read("tier-cited", source)
     assert read is not None and read.tier is RecordTier.CITATION_ONLY
     refs = [(source, "tier-cited"), (source, "tier-drawn"), ("", "tier-cited")]
-    assert await store.structurally_withheld(refs) == {(source, "tier-cited"), ("", "tier-cited")}
+    assert await store.servable(refs) == {(source, "tier-drawn")}
     assert await store.retracted(refs) == set(), "citation-only is not a withdrawal"
     absent = (source, "tier-never-recorded")
     assert await store.servable([*refs, absent]) == {(source, "tier-drawn")}, (
@@ -537,7 +537,11 @@ async def test_the_durable_store_keeps_the_tier_and_withholds_it_from_structure_
 
     # An amendment that draws the partner moves the row back, through the same upsert.
     await store.record([cited.model_copy(update={"tier": RecordTier.STRUCTURED})], source)
-    assert await store.structurally_withheld(refs) == set()
+    assert await store.servable(refs) == {
+        (source, "tier-cited"),
+        (source, "tier-drawn"),
+        ("", "tier-cited"),
+    }
 
 
 # --- every structural answer says what it did not search -------------------------------------

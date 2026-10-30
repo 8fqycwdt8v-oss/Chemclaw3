@@ -67,12 +67,11 @@ async def similar_reactions(
     be both, and `verdict` says so when it is.
     """
     search = await find_similar_reactions(_store, reaction_smiles, top_k, threshold)
-    # The index knows bits and a label; whether the run still stands is the record store's. A hit
-    # whose record is missing is still served (unindexed is not withdrawn); a citation-only record,
-    # which can only be a stale row here, is dropped.
-    withdrawn = await _records.structurally_withheld(
-        [(match.source, match.id) for match in search.hits]
-    )
+    # The index knows bits and a label; whether the run may be cited is the record store's. A hit
+    # is served only if its record is held, structured and not withdrawn (`servable`), so every
+    # id returned is one `expand_note` opens: a fingerprint whose record write has not landed is
+    # not a precedent yet.
+    servable = await _records.servable([(match.source, match.id) for match in search.hits])
     return search.model_copy(
         update={
             "unsearched": await _records.citation_only(reaction_smiles),
@@ -81,7 +80,7 @@ async def similar_reactions(
             "hits": [
                 match.model_copy(update={"id": note_id_for_reaction(match.id, match.source)})
                 for match in search.hits
-                if (match.source, match.id) not in withdrawn
+                if (match.source, match.id) in servable
             ],
         }
     )
