@@ -14,7 +14,12 @@ with workflow.unsafe.imports_passed_through():
     from chemclaw.core.config import settings
     from chemclaw.durable.connector_job import ConnectorJobResult
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
-    from chemclaw.publish.backfill import backfill_cached, backfill_jobs, requeue_failed
+    from chemclaw.publish.backfill import (
+        backfill_cached,
+        backfill_jobs,
+        mark_superseded,
+        requeue_failed,
+    )
     from chemclaw.publish.registry import ResultSinkError, unpublishable_reason
     from chemclaw.science.calc.store import CALCULATION_EPOCH
 
@@ -52,12 +57,14 @@ async def _walk(spec: RepublishSpec) -> dict[str, int]:
     if reason is not None:
         raise ResultSinkError(reason)
     requeued = await requeue_failed() if spec.requeue_failed else 0
+    superseded = await mark_superseded(dry_run=False, current_epoch=CALCULATION_EPOCH)
     cached = await backfill_cached(dry_run=False, batch=spec.batch, current_epoch=CALCULATION_EPOCH)
     jobs = await backfill_jobs(dry_run=False, batch=spec.batch)
     # Flat, because `ConnectorJobResult.data` is `dict[str, int]`. `_failed` is separate from
     # `_skipped` because they need different actions (see `WalkCounts`).
     return {
         "requeued": requeued,
+        "superseded_flagged": superseded,
         "calculations_seen": cached.seen,
         "calculations_queued": cached.queued,
         "calculations_skipped": cached.skipped,
@@ -118,9 +125,12 @@ class RepublishResultsWorkflow:
                 f"; {failed} had a projector in this release that could not read them, so this "
                 f"pass did not cover them"
             )
-        summary += (
-            f"; {counts['requeued']} retired publication(s) re-queued)."
-            if counts["requeued"]
-            else ")."
-        )
+        if counts["requeued"]:
+            summary += f"; {counts['requeued']} retired publication(s) re-queued"
+        if counts["superseded_flagged"]:
+            summary += (
+                f"; {counts['superseded_flagged']} queued row(s) from a superseded calculation "
+                f"epoch flagged superseded"
+            )
+        summary += ")."
         return ConnectorJobResult(summary=summary, data=dict(counts))

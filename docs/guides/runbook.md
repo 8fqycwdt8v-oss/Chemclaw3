@@ -3646,6 +3646,14 @@ python -m chemclaw.cli.backfill_publications              # queue it
 Safe to run twice and safe to run live: the outbox's identity index makes a second pass a no-op.
 A chemist can do the same thing as a durable job (`republish_calculations`, the `results` bundle).
 
+**After a `CALCULATION_EPOCH` bump.** A calculation published before the bump stays in the store
+beside its successor (the epoch is inside `params_hash`, so the two have different `calc_ref`s).
+The same backfill, CLI or job, sets `calculation.status = 'superseded'` on every such row whose
+cache entry records the old epoch, by re-delivering the one changed column; a row cached before
+epoch recording (migration 090) is left `valid`. Run it once after the deploy and filter on
+`status = 'valid'`; `--dry-run` prints how many rows it would flag
+(`D-2026-10-28-a-superseded-epoch-row-is-marked-superseded-in-the-sink`).
+
 **Watching it.** Each drain pass (the `result-publish` Schedule, every
 `CHEMCLAW_RESULT_PUBLISH_SCHEDULE_MINUTES`) publishes three gauges per sink:
 `chemclaw_outbox_pending` (depth), `chemclaw_outbox_oldest_pending_seconds` (age) and

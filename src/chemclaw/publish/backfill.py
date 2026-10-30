@@ -6,9 +6,10 @@ both cover exactly the same rows (it lives here because a connector may not impo
 Every visited row lands in exactly one bucket: `seen == queued + skipped + failed` (see
 `WalkCounts`). Rows with no projector in this release are skipped, not failed, since the cache
 is never pruned and may hold results from retired calculators; so are cached rows from a
-superseded calculation epoch, which `find` withholds because they are wrong rather than old. A
-dry run runs the same projection as the real pass and stops before the write, so the preview's
-counts match the run's.
+superseded calculation epoch, which `find` withholds because they are wrong rather than old.
+A superseded row a sink already holds is not left standing as `valid` beside its successor:
+`mark_superseded` flags it. A dry run runs the same projection as the real pass and stops before
+the write, so the preview's counts match the run's.
 `records` counts what was projected, not outbox rows (the outbox upserts once per enabled sink;
 `chemclaw_results_queued_total` meters writes).
 """
@@ -86,6 +87,34 @@ _REQUEUE = f"""
 """
 
 _COUNT_RETIRED = f"SELECT count(*) FROM result_publications {_RETIRED}"
+
+# What `backfill_cached` skips, as the outbox rows that already carry it: a cached row recording an
+# epoch other than the current one. The cache key is the outbox `calc_ref`, so the join is exact;
+# a row recording no epoch (written before migration 090) proves nothing and is left alone, as
+# `find` leaves it. `IS DISTINCT FROM` makes a second pass a no-op, and covers a document written
+# before `status` existed (no key).
+_SUPERSEDED = """
+    calculation_results AS c
+    WHERE c.key = p.calc_ref
+      AND c.epoch <> '' AND c.epoch <> %s
+      AND p.document ->> 'status' IS DISTINCT FROM 'superseded'
+"""
+
+# The queue's own re-delivery rule (see `outbox._ENQUEUE`): a delivered row goes back to `pending`
+# with a fresh budget, which also fences off a pass still sending the older document (`attempts`
+# is the lease's token); a dead letter keeps its state; `claimed_at` is left for the lease to
+# expire, so a pass in flight finishes before this document is sent. Every far-side write is an
+# upsert onto the same keys, so the re-delivery changes the one `calculation.status` column.
+_MARK_SUPERSEDED = f"""
+    UPDATE result_publications AS p
+    SET document = jsonb_set(p.document, '{{status}}', '"superseded"'),
+        state = CASE WHEN p.state = 'failed' THEN 'failed' ELSE 'pending' END,
+        attempts = CASE WHEN p.state = 'failed' THEN p.attempts ELSE 0 END,
+        last_error = CASE WHEN p.state = 'failed' THEN p.last_error ELSE '' END
+    FROM {_SUPERSEDED}
+"""
+
+_COUNT_SUPERSEDED = f"SELECT count(*) FROM result_publications AS p, {_SUPERSEDED}"
 
 
 async def backfill_cached(*, dry_run: bool, batch: int, current_epoch: str) -> WalkCounts:
@@ -205,5 +234,26 @@ async def requeue_failed(*, dry_run: bool = False) -> int:
             row = await cursor.fetchone()
             return int(row[0]) if row else 0
         cursor = await conn.execute(_REQUEUE)
+        await conn.commit()
+        return int(cursor.rowcount)
+
+
+async def mark_superseded(*, dry_run: bool, current_epoch: str) -> int:
+    """Flag the queued rows of a superseded epoch so no sink reads them as current.
+
+    Returns how many were flagged, or would be under `dry_run`. `backfill_cached` withholds a
+    superseded row from a sink that lacks it; this is the other half, for a row the sink already
+    holds (published live before the bump). The epoch rides inside `params_hash`, so the successor
+    is a different `calc_ref` that cannot be derived from the old one: the cache's recorded epoch
+    is what names the row. The queued document gets `status = "superseded"` and returns to the
+    queue; the sink upserts the same row with that one column changed. Idempotent. `current_epoch`
+    is passed in for the reason `backfill_cached` states.
+    """
+    async with db.connection(settings.postgres_dsn) as conn:
+        if dry_run:
+            cursor = await conn.execute(_COUNT_SUPERSEDED, (current_epoch,))
+            row = await cursor.fetchone()
+            return int(row[0]) if row else 0
+        cursor = await conn.execute(_MARK_SUPERSEDED, (current_epoch,))
         await conn.commit()
         return int(cursor.rowcount)

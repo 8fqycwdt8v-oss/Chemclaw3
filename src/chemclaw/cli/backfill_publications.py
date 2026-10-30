@@ -6,8 +6,9 @@
 
 With tenancy enabled the outbox rows are a tenant's: `--tenant <id>` or `--all-tenants`, and with
 neither the command refuses. Idempotent (the outbox's identity index) and safe while live. Rows with
-no projector, or from a superseded calculation epoch, are skipped; rows a projector cannot read are
-reported separately, since they need a code change. `--dry-run` projects too, so its counts match.
+no projector, or from a superseded calculation epoch, are skipped, and a superseded-epoch row a sink
+already holds is flagged `status = superseded` there; rows a projector cannot read are reported
+separately, since they need a code change. `--dry-run` projects too, so its counts match.
 """
 
 import argparse
@@ -18,7 +19,12 @@ import logging
 from chemclaw.core.logging import configure_logging
 from chemclaw.core.tenancy import TenantError
 from chemclaw.core.tenant_cli import add_tenant_flags, for_chosen_tenants, refusal
-from chemclaw.publish.backfill import backfill_cached, backfill_jobs, requeue_failed
+from chemclaw.publish.backfill import (
+    backfill_cached,
+    backfill_jobs,
+    mark_superseded,
+    requeue_failed,
+)
 from chemclaw.publish.registry import publishing_enabled
 from chemclaw.science.calc.store import CALCULATION_EPOCH
 
@@ -41,6 +47,13 @@ async def _run(args: argparse.Namespace) -> int:
             reset,
             "would return to" if args.dry_run else "returned to",
         )
+
+    flagged = await mark_superseded(dry_run=args.dry_run, current_epoch=CALCULATION_EPOCH)
+    logger.info(
+        "%d already-queued row(s) from a superseded calculation epoch %s flagged superseded",
+        flagged,
+        "would be" if args.dry_run else "were",
+    )
 
     total_queued = total_failed = 0
     cached = functools.partial(backfill_cached, current_epoch=CALCULATION_EPOCH)
