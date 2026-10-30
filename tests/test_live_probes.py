@@ -18,6 +18,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -791,9 +792,12 @@ def test_a_run_where_every_judgement_is_ungraded_is_not_a_pass() -> None:
     assert _grading_status([ungraded, served], answered, scripted=False) == 0
 
 
-def _answered(probe_id: str, *, answered: bool = True) -> ProbeOutcome:
+def _answered(
+    probe_id: str, *, answered: bool = True, transport_error: str | None = None
+) -> ProbeOutcome:
     """An outcome that did (or did not) produce an answer event — all `_grading_status` reads."""
     return ProbeOutcome(
+        transport_error=transport_error,
         probe_id=probe_id,
         section=1,
         persona="lab_technician",
@@ -1298,3 +1302,42 @@ def test_the_signal_reaches_the_run_summary() -> None:
     ]
     report = live_probes._summary(probes, outcomes, [], "provenance: a test")
     assert "answers opening on a critique the chemist never made** | **1**" in report
+
+
+def test_the_ab_baseline_arm_is_selectable_and_its_report_line_says_what_it_varies() -> None:
+    """`tools-removed` varies only the tools; the default stays the prompt contrast."""
+    assert live_probes._parse_args(["--suite", "ab"]).baseline_profile == "no-tools"
+    chosen = live_probes._parse_args(["--suite", "ab", "--baseline-profile", "tools-removed"])
+    assert chosen.baseline_profile == "tools-removed"
+    assert "prompt and tools together" in live_probes._baseline_line("no-tools")
+    line = live_probes._baseline_line("tools-removed")
+    assert "`tools-removed`" in line and "prompt and tools together" not in line
+
+
+def test_an_ab_whose_arm_never_reached_the_front_door_is_refused_not_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Twenty unreached pairs used to grade as "no effect" and print a table of zeros.
+
+    The same answer from both arms is the signature of an instrument that saw nothing, so the A/B
+    exits 3 after the first arm, before the second arm asks anything.
+    """
+    from chemclaw.cli import live_probes
+
+    asked: list[str] = []
+
+    async def unreached(probes: list[Any], **kwargs: Any) -> list[ProbeOutcome]:
+        asked.append(kwargs.get("profile") or "default")
+        return [_answered(p.id, answered=False, transport_error="429") for p in probes]
+
+    async def profiles_exist(base_url: str, wanted: list[str]) -> None:
+        return None
+
+    monkeypatch.setattr(live_probes, "run_probes", unreached)
+    monkeypatch.setattr(live_probes, "_assert_profiles", profiles_exist)
+    args = live_probes._parse_args(
+        ["--suite", "ab", "--limit", "2", "--transcript-dir", str(tmp_path)]
+    )
+    assert asyncio.run(live_probes._run_ab(args)) == 3
+    assert asked == ["default"], "the baseline arm ran although the first reached nothing"
+    assert not list(tmp_path.rglob("summary.md")), "a report was written over a run of nothing"
