@@ -681,11 +681,27 @@ sys.exit(asyncio.run(main()))
 PY
 }
 
+# Does Postgres answer on the lane's port? The host's `pg_isready` when it has one. A Mac that runs
+# only Docker's Postgres has no libpq client tools, so the port must accept a connection *and* the
+# compose container's own `pg_isready` must say ready; the port check keeps a stopped lane from
+# passing on a container that answers on some other port.
+postgres_answering() {
+  local port="${CHEMCLAW_LIVE_PGPORT:-5432}" id
+  if command -v pg_isready >/dev/null 2>&1; then
+    pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1
+    return
+  fi
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || return 1
+  command -v docker >/dev/null 2>&1 || return 1
+  id="$(docker compose -f "$REPO_ROOT/infra/docker-compose.yml" ps -q postgres 2>/dev/null)" || return 1
+  [ -n "$id" ] && docker exec "$id" pg_isready -U chemclaw >/dev/null 2>&1
+}
+
 # What `up` needs before it starts anything; `restart` asks it too, before its kill.
 lane_preconditions() {
   command -v uv >/dev/null 2>&1 || die "uv not found"
-  pg_isready -h 127.0.0.1 -p "${CHEMCLAW_LIVE_PGPORT:-5432}" >/dev/null 2>&1 \
-    || die "postgres is not up (pg_isready on 127.0.0.1:${CHEMCLAW_LIVE_PGPORT:-5432}) — run infra/live/bootstrap.sh first"
+  postgres_answering \
+    || die "postgres is not up on 127.0.0.1:${CHEMCLAW_LIVE_PGPORT:-5432} — run infra/live/bootstrap.sh first"
 }
 
 up() {
