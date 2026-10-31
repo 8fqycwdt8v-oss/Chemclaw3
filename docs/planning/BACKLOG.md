@@ -22,6 +22,12 @@ Provenance for older rows: `docs/archive/findings-2026-08.md` and git history.
 
 - [ ] **`hybrid` ranks better than `graph` with a real embedder, but 21 probes cannot flip the default** [M] — `make retrieval-arms` on `nomic-embed-text`
   (`D-2026-10-24-an-orthogonal-dense-leg-ranks-better-and-does-not-yet-change-the-default`) shows equal recall and a better mean rank; grow the labelled gold set to 100 pairs over 40 probes, or fix a deployment embedder, then re-run and flip under that ADR's option 3.
+- [ ] **Raise the probe judge's output ceiling default from 4096 to 16384** [S] — measured on `deepseek-v4-flash`: 4096 left 9 of 40 verdicts ungraded because a reasoning judge's thinking counts against it, 16384 left none;
+  until then set `CHEMCLAW_LIVE_PROBE_JUDGE_MAX_TOKENS=16384`; change `core/config/evals.py::live_probe_judge_max_tokens` and the documented default in `.env.example` together (`tests/test_config.py`).
+- [ ] **A turn can end on an empty model reply, with no tool called at all** [M] — `deepseek-v4-flash` via OpenRouter: 8 of 80 probe turns ended `empty_answer` (2 with zero tool calls after 30 s); find whether the reply is reasoning-only or truncated, then decide on one bounded retry;
+  `api/runner.py::_empty_answer_event`, `make live-probes`.
+- [ ] **Questions no tool can serve still get invented specifics** [M] — probe bucket C, judged by a separate model: the cheap model fabricated in 4 and 6 of 9 (HPLC gradients, MS intensities, particle-size limits); the verifier marks them but they ship;
+  re-run on the model production will use before deciding anything; `agent/verifier.py`, `cli/live_probes.py`.
 
 ### Operating it
 
