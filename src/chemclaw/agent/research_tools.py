@@ -10,14 +10,17 @@ The judgment (decomposing the question, separating evidence from analogy) lives 
 """
 
 import logging
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
 from pydantic import Field, computed_field
 
 from chemclaw.agent.framing import defang, frame_untrusted
+from chemclaw.connectors.registry import connector_tool_names
 from chemclaw.core.config import settings
 from chemclaw.core.errors import ChemclawError
+from chemclaw.core.model_prose import ModelProse
 from chemclaw.core.tool_registry import tool
 from chemclaw.ingest.eln.records import default_record_store
 from chemclaw.ingest.rejections import IngestRejection, refusals_matching
@@ -38,6 +41,30 @@ logger = logging.getLogger(__name__)
 
 # Test seam: swap the production reaction store for an in-memory one without a database.
 _reaction_store = default_reaction_store
+
+#: The tools that read the reaction record corpus, which a sweep reads only through a structural
+#: anchor and never counts or filters. The line below names those of them this deployment binds.
+_CORPUS_TOOLS = ("similar_reactions", "substrate_precedent", "reagent_frequency")
+
+#: The one sentence a sweep ends with about what it did not read (`coverage_line`).
+_COVERAGE = ModelProse(
+    "Read: {read}. This sweep does not search or count the reaction record corpus (ELN, Open "
+    "Reaction Database and high-throughput-experiment records) by substrate or reagent, so what "
+    "it lacks is not what the record lacks: ask {tools} before saying there is no precedent."
+)
+
+
+def coverage_line(read: Iterable[str]) -> str:
+    """What a sweep that asked `read` did not cover, naming the corpus tools this deployment binds.
+
+    Empty when none of `_CORPUS_TOOLS` is bound: the line points at a tool, and with no tool to
+    point at it would only be a claim about data nobody can reach.
+    """
+    bound = set(connector_tool_names())
+    tools = [f"`{name}`" for name in _CORPUS_TOOLS if name in bound]
+    if not tools:
+        return ""
+    return _COVERAGE.format(read=", ".join(read) or "nothing", tools=", ".join(tools))
 
 
 class EvidenceSweepWithRefusals(EvidenceSweep):
@@ -65,6 +92,8 @@ class EvidenceSweepWithRefusals(EvidenceSweep):
     # Why the rejection ledger could not be asked; empty when it was. An unreachable ledger and a
     # clean corpus must not render alike — the same rule `sources_failed` exists for one field up.
     refusals_unavailable: str = ""
+    # What the sweep read and what it did not search (`coverage_line`); empty when no tool reads it.
+    coverage: str = ""
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -340,4 +369,5 @@ async def gather_evidence(
             if isinstance(hits, Hits) and hits.dropped
         },
         sources_skipped=skipped,
+        coverage=coverage_line(name for name, _ in sources),
     )
