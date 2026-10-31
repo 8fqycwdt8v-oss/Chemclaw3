@@ -152,12 +152,19 @@ class CorpusCoverage(BaseModel):
     def verdict(self) -> str:
         """What the reader must know about this answer's denominator before quoting it.
 
-        `_labelled_verdict` covers the label index; the clause after it names the citation-only
-        records outside it, so a COMPLETE count is not read as the whole ELN.
+        `_labelled_verdict` covers the label index; the clause beside it names the citation-only
+        records outside it, so a COMPLETE count is not read as the whole ELN. When one of them
+        lists the queried structure its clause leads (the order `FingerprintSearch.verdict` keeps),
+        so a reader that stops at the first sentence is not left with a COMPLETE count that omits a
+        run on file.
         """
         labelled = self._labelled_verdict()
         outside = self.unsearched.verdict if self.unsearched is not None else ""
-        return f"{labelled} {outside}" if outside else labelled
+        if not outside:
+            return labelled
+        if self.unsearched is not None and self.unsearched.giving_query:
+            return f"{outside} {labelled}"
+        return f"{labelled} {outside}"
 
     def _labelled_verdict(self) -> str:
         """The sentence about the label index's own denominator."""
