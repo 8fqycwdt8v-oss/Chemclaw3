@@ -187,9 +187,11 @@ class CitationOnlyRecords(BaseModel):
             )
             return (
                 f"{outside} {self.giving_query} of them list the queried structure as a drawn "
-                f"species: {named}{more}. They are in-house evidence for this question: read them "
-                "with expand_note and cite them for what they state (yields, conditions, the "
-                "species they name). Do NOT report that no in-house precedent exists."
+                f"species: {named}{more}. They are pointed to, NOT counted: no hit, count or "
+                "frequency in this answer includes them. They are in-house evidence for this "
+                "question: read them with expand_note and cite them for what they state (yields, "
+                "conditions, the species they name). Do NOT report that no in-house precedent "
+                "exists."
             )
         return (
             f"{outside} None of them lists the queried structure under the spellings checked (as "
