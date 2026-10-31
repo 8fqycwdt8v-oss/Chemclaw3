@@ -38,7 +38,7 @@
     },
     "on-demand": {
       "entries": 114,
-      "tokens": 105390
+      "tokens": 105399
     }
   },
   "entries": [
@@ -3500,9 +3500,9 @@
       "kind": "skill-body",
       "owner": "skills/knowledge-graph-write/SKILL.md",
       "residence": "on-demand",
-      "tokens": 706,
-      "chars": 2805,
-      "sha256": "dd889eafc1da176f"
+      "tokens": 715,
+      "chars": 2841,
+      "sha256": "b92f186db547cfef"
     },
     {
       "id": "skill-body:molecular-association",
