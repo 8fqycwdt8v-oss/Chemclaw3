@@ -1190,10 +1190,18 @@ chunk the endpoint sends at the end of a stream, which is requested with
 off — and then every turn meters zero, the budget guards included. Check that
 `chemclaw_input_tokens_total` moves on the first real turn.
 
-**There is no `cache_control` to switch on.** Every model call goes to one OpenAI-compatible
-gateway (`D-2026-09-04-a-gateway-is-the-only-provider`), and `cache_control` breakpoints are a
-vendor spelling that client does not send. Whether a prefix is cached is entirely the gateway's
-decision, and these counters are how you find out.
+**For Anthropic models the client marks the breakpoints itself** (2026-10-31,
+`CHEMCLAW_LLM_PROMPT_CACHE`, `agent/prompt_cache.py`). Every model call still goes to one
+OpenAI-compatible gateway (`D-2026-09-04-a-gateway-is-the-only-provider`), but Anthropic caches only
+where a request marks it, and before this the client sent no marker: the 2026-10-30 live run billed
+68.7M input tokens with `cache_read` at 0 (about $0.24 a question on Haiku 5.5). With the default
+`auto`, a model id that names Anthropic (`anthropic/...` on OpenRouter, or any id containing
+`claude`) gets `cache_control: {"type": "ephemeral"}` on the system message, the last human message
+and the newest message; any other model is sent nothing and caches (or not) by the gateway's own
+rule, as before. `system` marks only the system message, for a gateway that rejects a marker on a
+tool result; `off` marks nothing. These counters are still how you find out it worked: `cache_read`
+should be above 0 from the second call of a turn, and `cache_write` is now non-zero on Anthropic
+because the first call of a prefix writes it.
 
 Three caveats that make the saving smaller than a naive prefix measurement suggests:
 
