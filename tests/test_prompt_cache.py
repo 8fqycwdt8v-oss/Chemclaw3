@@ -112,7 +112,7 @@ def test_a_message_with_no_text_cannot_carry_the_tail_marker() -> None:
 
 def test_list_content_marks_only_the_last_text_part() -> None:
     """A multi-part message keeps its parts; the marker sits on the last text one."""
-    thread = [
+    thread: list[dict[str, Any]] = [
         {"role": "system", "content": "s"},
         {
             "role": "user",

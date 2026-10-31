@@ -26,7 +26,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
             monkeypatch.delenv(name)
     for name, value in env.items():
         monkeypatch.setenv(_ENV_PREFIX + name, value)
-    return Settings(_env_file=None)
+    return Settings(_env_file=None)  # type: ignore[call-arg]
 
 
 def test_no_declared_window_keeps_the_128k_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
