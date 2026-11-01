@@ -262,6 +262,9 @@ async def test_the_lock_works_on_a_cold_pool_and_takes_no_pool_slot(
     monkeypatch.setattr(settings, "session_store", "postgres")
     monkeypatch.setattr(db, "_SERVER_IDENTITY", {})
     monkeypatch.setattr(db, "_IDENTITY_UNREADABLE", set())
+    # Pools other tests in this process left behind would read as "the lock opened a pool".
+    monkeypatch.setattr(db, "_POOLS", {})
+    monkeypatch.setattr(db, "_FOREIGN_POOLS", [])
     async with db.pooling():
         async with exclusive_job("cold-pool") as first:
             assert first is True

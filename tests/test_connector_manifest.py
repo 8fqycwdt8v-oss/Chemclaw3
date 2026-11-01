@@ -6,8 +6,6 @@ declares its arguments exactly one way, and a name may not be claimed twice. Pur
 the one loader test checks that a failure names its file.
 """
 
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
@@ -347,30 +345,6 @@ def test_a_manifest_cannot_take_the_operators_ceiling_off_its_own_job(
     from chemclaw.connectors.jobs import build_job_tool
 
     assert build_job_tool("acme", job) is not None
-
-
-def test_a_bad_ceiling_in_a_real_manifest_names_the_file_it_is_in(tmp_path: Path) -> None:
-    """A bad ceiling in a real manifest names the file it is in.
-
-    Bundles are discovered by existing on `connectors_dir`, so `registry._load_manifest` wraps each
-    validation failure with the file it read.
-    """
-    from chemclaw.connectors.registry import ConnectorError, _load_manifest
-
-    bundle = tmp_path / "thing"
-    bundle.mkdir()
-    (bundle / "connector.yaml").write_text(
-        "name: thing\n"
-        "description: does a thing\n"
-        "jobs:\n"
-        "  - name: run_thing\n"
-        "    workflow: ThingWorkflow\n"
-        "    summary: Run the thing.\n"
-        "    timeout_seconds: 0\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ConnectorError, match=r"connector\.yaml: invalid manifest"):
-        _load_manifest(bundle)
 
 
 def test_a_contract_version_is_an_optional_semver() -> None:

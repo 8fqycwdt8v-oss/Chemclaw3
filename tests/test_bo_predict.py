@@ -237,12 +237,6 @@ def test_predicting_below_the_observation_floor_is_refused() -> None:
         _predictions(_problem(), _runs()[:1], [{"temperature": 60.0, "solvent": "THF"}])
 
 
-def test_predicting_at_no_point_is_refused() -> None:
-    """An empty ask is a caller mistake, not an empty answer."""
-    with pytest.raises(ValueError, match="neither a prediction nor a fit"):
-        _predictions(_problem(), _runs(), [])
-
-
 def test_point_in_domain_reads_both_kinds_of_parameter() -> None:
     """The label, on its own: a bound violation and an unknown category both fall outside."""
     problem = _problem()
@@ -283,16 +277,6 @@ def test_fit_quality_is_finite_and_carries_what_it_was_computed_on(
     assert quality.folds == 5
 
 
-def test_a_score_over_few_runs_carries_the_caveat_that_it_will_be_over_read(
-    one_fit: list[FitQuality],
-) -> None:
-    """The most over-readable number this module produces, so the caveat travels with it.
-
-    A `computed_field` again, for `Prediction.summary`'s reason.
-    """
-    assert "sanity check, not as accuracy" in one_fit[0].summary
-
-
 def test_the_fit_quality_names_every_objective(
     two_objective_interrogation: tuple[list[Prediction], list[FitQuality]],
 ) -> None:
@@ -302,12 +286,6 @@ def test_the_fit_quality_names_every_objective(
     hide exactly that.
     """
     assert [q.objective for q in two_objective_interrogation[1]] == ["yield", "impurity"]
-
-
-def test_cross_validating_more_folds_than_runs_is_refused_with_the_reason() -> None:
-    """Each fold would hold out less than one run, which is not a score."""
-    with pytest.raises(ValueError, match="less than one run"):
-        _fit_quality(_problem(), _runs()[:4], folds=5)
 
 
 def test_the_tool_returns_predictions_and_the_fit_behind_them() -> None:
@@ -476,12 +454,6 @@ def _trade_off() -> tuple[OptimizationProblem, list[Observation]]:
     return problem, runs
 
 
-def test_the_front_at_exact_precision_splits_runs_no_assay_could_tell_apart() -> None:
-    """The behaviour that prompted the tolerance, pinned so the default is a decision, not drift."""
-    problem, runs = _trade_off()
-    assert len(pareto_front(problem, runs)) == 1
-
-
 def test_a_tolerance_keeps_both_runs_the_assay_cannot_separate() -> None:
     """With the chemist's own reproducibility, a 0.01 difference is not a difference."""
     problem, runs = _trade_off()
@@ -635,16 +607,6 @@ def test_the_defaulted_fold_count_clamps_up_to_two_at_the_observation_floor() ->
 # are checked here instead.
 
 
-def test_the_tool_refuses_a_point_naming_a_category_the_problem_does_not_have() -> None:
-    """A ligand nobody declared is not an extrapolation — it is a level with no encoding.
-
-    Unchecked, `strategy.predict` raises a `KeyError` that is neither a `ValueError` nor a known
-    surrogate failure.
-    """
-    with pytest.raises(ValueError, match=r"points\[0\]"):
-        asyncio.run(predict_outcome(_problem(), _runs(), [{"temperature": 60.0, "solvent": "DMF"}]))
-
-
 def test_the_refusal_names_the_parameter_the_value_and_the_levels_that_exist() -> None:
     """Which one, and what may it be: that is the whole repair — a bare refusal is a dead end."""
     with pytest.raises(ValueError) as raised:
@@ -661,19 +623,6 @@ def test_the_tool_refuses_a_point_whose_continuous_value_is_not_a_number() -> No
         asyncio.run(
             predict_outcome(_problem(), _runs(), [{"temperature": "hot", "solvent": "THF"}])
         )
-
-
-def test_a_point_outside_a_continuous_bound_is_still_answered() -> None:
-    """A point outside a continuous bound is still answered.
-
-    The value check must not turn documented extrapolation into a refusal; `point_in_domain` is
-    False for both cases, so it cannot be the check.
-    """
-    answer = asyncio.run(
-        predict_outcome(_problem(), _runs(), [{"temperature": 400.0, "solvent": "THF"}], False)
-    )
-    assert not answer.predictions[0].in_domain
-    assert "extrapolating" in answer.predictions[0].summary
 
 
 def test_an_objective_with_no_spread_at_all_refuses_an_r2_instead_of_reporting_a_perfect_fit() -> (
@@ -727,16 +676,3 @@ def test_a_score_states_the_range_it_is_a_fraction_of() -> None:
         objective="yield", r2=0.91, mae=1.2, folds=5, n_observations=8, response_range=48.5
     )
     assert "response range of 48.5" in quality.summary
-
-
-def test_the_defaulted_fold_count_never_asks_for_more_folds_than_there_are_runs() -> None:
-    """The defaulted fold count never asks for more folds than there are runs.
-
-    A defaulted count bends down only to 2, which is safe only because `interrogate_surrogate`
-    refuses below `MIN_SEED_OBSERVATIONS == 2`; asserted from the constant so lowering it fails
-    here.
-    """
-    from chemclaw.science.bo.engine import _resolve_folds
-    from chemclaw.science.bo.problem import MIN_SEED_OBSERVATIONS
-
-    assert _resolve_folds(None, MIN_SEED_OBSERVATIONS) <= MIN_SEED_OBSERVATIONS

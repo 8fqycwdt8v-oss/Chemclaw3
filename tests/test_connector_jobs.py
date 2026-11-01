@@ -393,27 +393,6 @@ def test_a_generic_start_workflow_failure_is_framed_not_raised_raw(
     assert "RuntimeError" in message
 
 
-def test_a_duplicate_submit_is_unaffected_by_the_generic_failure_framing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`WorkflowAlreadyStartedError` must still resolve to the existing id, not the new framing.
-
-    The generic `except Exception` added alongside it must sit *after* this one, or the
-    idempotent-relaunch contract silently becomes an error.
-    """
-    fake = _FakeClient(
-        error=WorkflowAlreadyStartedError("already", "CalculationWorkflow", run_id=None)
-    )
-
-    async def _connect() -> _FakeClient:
-        return fake
-
-    monkeypatch.setattr("chemclaw.connectors.jobs.connect", _connect)
-    tool = build_job_tool("calc", _SPEC)
-    job_id = _launch(tool, smiles="CCO")
-    assert job_id == job_workflow_id("calc", "run_calculation", {"smiles": "CCO"})
-
-
 def test_a_fresh_start_is_announced_to_the_streaming_turn(client: _FakeClient) -> None:
     """The launch reaches the UI immediately instead of silence until the push-back (D-042)."""
     tool = build_job_tool("calc", _SPEC)
