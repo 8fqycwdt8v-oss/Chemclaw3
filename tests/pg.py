@@ -13,7 +13,7 @@ import random
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
 import psycopg
@@ -40,6 +40,32 @@ def schema_dsn(dsn: str, schema: str = TEST_SCHEMA) -> str:
     """
     separator = "&" if "?" in dsn else "?"
     return f"{dsn}{separator}options={quote(f'-c search_path={schema},public')}"
+
+
+def database_dsn(dsn: str, database: str) -> str:
+    """Return a URL-form `dsn` naming `database` instead; any other form is returned unchanged."""
+    parts = urlsplit(dsn)
+    if parts.scheme not in {"postgres", "postgresql"}:
+        return dsn
+    return urlunsplit(parts._replace(path=f"/{database}"))
+
+
+def worker_database(dsn: str, worker: str) -> str:
+    """The database an xdist worker owns: the configured one, suffixed with the worker id."""
+    configured = urlsplit(dsn).path.lstrip("/") or "postgres"
+    return f"{configured}_{worker}"[:63]
+
+
+async def ensure_database(base_dsn: str, database: str) -> None:
+    """Create `database` on the server `base_dsn` reaches, if it does not exist yet.
+
+    One database per xdist worker keeps everything a test creates by a fixed name (a schema, a
+    table in `public`, an extension) out of every other worker's way; roles stay server-wide.
+    """
+    async with await psycopg.AsyncConnection.connect(base_dsn, autocommit=True) as conn:
+        cursor = await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,))
+        if await cursor.fetchone() is None:
+            await conn.execute(f'CREATE DATABASE "{database}"')
 
 
 async def create_test_schema(base_dsn: str, schema: str = TEST_SCHEMA) -> None:
