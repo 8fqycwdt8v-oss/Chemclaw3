@@ -11,6 +11,7 @@ import logging
 import os
 import socket
 from collections.abc import Generator, Iterator
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -271,6 +272,79 @@ def _apply_timeout_scale(config: pytest.Config, items: list[pytest.Item]) -> Non
 _ENV_STARTERS = ("start_env_or_skip", "start_local_env_or_skip")
 
 
+#: Files whose tests start whole extra Python processes (a "pod" per replica) or build hundreds of
+#: megabytes in memory. Under xdist they run on one worker at a time (`--dist loadgroup` in the
+#: Makefile): several at once outgrew the 8 GB CI VM and the kernel killed workers mid-test.
+_MEMORY_HEAVY_FILES = frozenset(
+    {
+        "test_turn_survives_pod.py",
+        "test_subagents.py",
+        "test_calc_single_flight.py",
+        "test_calc_single_flight_edges.py",
+        "test_parse_isolation.py",
+    }
+)
+
+
+#: Files that change state the whole Postgres server shares across xdist workers: roles and grants,
+#: databases, a fixed schema name, or server-wide activity counts
+#: (D-2026-10-08-the-test-gate-runs-in-parallel: such tests run in one group).
+_SERVER_GLOBAL_FILES = frozenset(
+    {
+        "test_publish_end_to_end.py",
+        "test_publish_sink_bounds.py",
+        "test_checkpointer_concurrency.py",
+        "test_runtime_ddl_privilege.py",
+        "test_database_privileges.py",
+        "test_service.py",
+        "test_retention.py",
+        "test_tenancy_restore_drill.py",
+        "test_db_pool.py",
+        "test_orphaned_waits.py",
+    }
+)
+
+
+def _serialize_memory_heavy_files(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Put the memory-heavy and the server-global files in their xdist groups, when xdist is loaded.
+
+    Added here rather than as a marker in the files, because without pytest-xdist installed the
+    `xdist_group` marker is unknown and `--strict-markers` would refuse the suite.
+    """
+    if not config.pluginmanager.hasplugin("xdist"):
+        return
+    for item in items:
+        if item.path.name in _MEMORY_HEAVY_FILES:
+            item.add_marker(pytest.mark.xdist_group("memory-heavy"))
+        elif item.path.name in _SERVER_GLOBAL_FILES:
+            item.add_marker(pytest.mark.xdist_group("server-global"))
+
+
+def _deselect_pr_tier_skips(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """With `CHEMCLAW_PR_TIER=1`, drop the tests `tests/pr_tier_skips.txt` names.
+
+    They are slow and add no coverage beyond other tests, so the full pull-request tier leaves them
+    to the run on every merge to `main`. Off by default, so `make test`, `make cov` and `main` run
+    all of them; a narrowed pull-request run does not set it either, because there a test is
+    selected on purpose.
+    """
+    if os.environ.get("CHEMCLAW_PR_TIER") != "1":
+        return
+    listed = {
+        line.strip()
+        for line in (Path(__file__).parent / "pr_tier_skips.txt").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    kept = [item for item in items if item.nodeid not in listed]
+    dropped = [item for item in items if item.nodeid in listed]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
+
+
+# tryfirst: pytest-xdist turns `xdist_group` markers into groups in its own hook of this name,
+# so the groups added below must exist before it runs or `--dist loadgroup` never sees them.
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Give Temporal-backed tests a `thread`-method timeout, because `signal` cannot reach them.
 
@@ -280,6 +354,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     `tests/temporal_env.py`, so a new Temporal test is covered automatically. `PYTEST_TIMEOUT_SCALE`
     is applied afterwards and carries `method="thread"` forward.
     """
+    _deselect_pr_tier_skips(config, items)
+    _serialize_memory_heavy_files(config, items)
     for item in items:
         module = getattr(item, "module", None)
         if module is not None and any(hasattr(module, name) for name in _ENV_STARTERS):

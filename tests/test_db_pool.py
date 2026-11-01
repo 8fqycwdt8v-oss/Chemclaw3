@@ -23,6 +23,22 @@ from chemclaw.evals.retrieval import _run_sync
 from tests.pg import migrated_db_or_skip
 
 
+@pytest.fixture(autouse=True)
+def _own_pool_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test here an empty pool table, put the shared one back afterwards.
+
+    These tests count pools (`pool_stats`, the per-process ceiling), so they assume none exists
+    when they start. A database test that ran earlier in the same process leaves a pool for its
+    ended event loop in `db._POOLS`, and a test that built the agent leaves the checkpointer's pool
+    in `db._FOREIGN_POOLS`; `pool_stats` counts both, plus a snapshot it caches for a second. Under
+    pytest-xdist the order that decides who runs first is not the file order, so the counts came
+    out one pool too high (and the ceiling 8 connections, one checkpointer pool, too high).
+    """
+    monkeypatch.setattr(db, "_POOLS", {})
+    monkeypatch.setattr(db, "_FOREIGN_POOLS", [])
+    monkeypatch.setattr(db, "_POOL_SNAPSHOT", None)
+
+
 async def _scalar(sql: str) -> str:
     """Run a one-value query on a borrowed connection (every test here wants exactly this).
 
