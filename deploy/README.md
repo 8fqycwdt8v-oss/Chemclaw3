@@ -34,6 +34,11 @@ For a local, cluster-shaped run of all four repositories (kind, mock tenant, moc
   BASE_IMAGE=registry.access.redhat.com/ubi9/python-311@sha256:<...>`, and deploys by **digest**:
   set `image.digest` (the tag is then ignored) — runbook § "(xiv) Cut a release: pin the image to
   bytes". `image.pullSecrets` takes a list of `{name: <secret>}` for a private registry.
+  The build installs `chemclaw-contracts`, a git dependency on the private Gitea
+  (`http://git-server.internal:3030/robert/Chemclaw3-mcp.git`), so it needs a read credential as a
+  BuildKit secret, never as an argument: `SIBLING_REPO_TOKEN=<read token>
+  SERVER_URL=http://192.0.2.10:3030 infra/ci/repo-git-auth.sh gitconfig /tmp/repo-gitconfig`,
+  then add `--secret id=repo_gitconfig,src=/tmp/repo-gitconfig` to the `docker build`.
 - **The tool fleet** — one image per `Chemclaw3-mcp` server, built from that repository's
   `servers/<name>/Containerfile`. Which servers you need follows from step 5.
 - **The UI** — `Chemclaw3_ui`, deployed beside this release (it has no chart).

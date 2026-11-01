@@ -247,9 +247,12 @@ dependencies = [
     # typed wire of its `calc` and `rxnlabel` backends
     # (`D-2026-10-08-the-fleet-publishes-its-contracts-as-a-pinned-git-package`). Pinned by commit
     # because the `contracts-v1.0.0` tag could not be pushed; the pin moves to the tag, and `uv.lock`
-    # records the resolved commit either way. Needs GitHub at *build* time (the image builds with
-    # `git`), never at run time.
-    "chemclaw-contracts @ git+https://github.com/8fqycwdt8v-oss/Chemclaw3-mcp@62c28143ccc9bc15fdaf180ed01b7e869277ff09#subdirectory=packages/chemclaw_contracts",
+    # records the resolved commit either way. Needs the private Gitea at *build* time (the image
+    # builds with `git`), never at run time: GitHub is retired (2026-10-25), the URL is the NAS
+    # Gitea's, in lower case because uv lower-cases the host and git's `insteadOf` match is
+    # case-sensitive. It carries no credential; `infra/ci/repo-git-auth.sh` adds one at run time
+    # (CI steps, the image build's secret), and a developer's git needs read access to that host.
+    "chemclaw-contracts @ git+http://git-server.internal:3030/robert/Chemclaw3-mcp.git@62c28143ccc9bc15fdaf180ed01b7e869277ff09#subdirectory=packages/chemclaw_contracts",
     "temporalio[pydantic]>=1.30.0",
     "uvicorn>=0.51.0",
 ]
