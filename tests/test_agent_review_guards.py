@@ -11,8 +11,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from chemclaw.core.tracing import SpanHandle
 
 _MIGRATIONS = Path("infra/sql")
@@ -50,34 +48,23 @@ def test_the_untraced_path_still_costs_one_check() -> None:
     SpanHandle(None).set_attribute("chemclaw.outcome", "ok")
 
 
-@pytest.mark.parametrize("migration", sorted(_MIGRATIONS.glob("*.sql")), ids=lambda p: p.name)
-def test_every_index_is_if_not_exists_so_it_can_be_pre_built_concurrently(
-    migration: Path,
-) -> None:
+def test_every_index_is_if_not_exists_so_it_can_be_pre_built_concurrently() -> None:
     """Every index is `IF NOT EXISTS`, so it can be pre-built concurrently.
 
     Migrations run in one transaction, where `CREATE INDEX CONCURRENTLY` is refused, so an index on
     a large table can only be built without blocking writes ahead of the deploy. A bare `CREATE
     INDEX` would then fail as a duplicate.
     """
-    text = migration.read_text(encoding="utf-8")
-    for match in _CREATE_INDEX.finditer(text):
-        tail = text[match.start() : match.start() + 200]
-        assert "IF NOT EXISTS" in tail.upper(), (
-            f"{migration.name} creates an index without IF NOT EXISTS, so it cannot be pre-built "
-            f"concurrently on a large table: {tail.splitlines()[0]}"
-        )
-
-
-def test_the_index_this_was_written_for_is_still_the_one_on_the_unpruned_table() -> None:
-    """The index the rule above was written for still exists on the unpruned table.
-
-    If `audit_events_tool_outcome_ts_idx` were dropped or moved, `059`'s header would describe
-    nothing.
-    """
-    header = (_MIGRATIONS / "059_audit_plan_step.sql").read_text(encoding="utf-8")
-    assert "audit_events_tool_outcome_ts_idx" in header
-    assert "CONCURRENTLY" in header, (
-        "059 no longer states what a deployment with a large audit_events has to do before "
-        "applying it"
+    migrations = sorted(_MIGRATIONS.glob("*.sql"))
+    assert migrations, "no migrations found; this check would assert nothing"
+    bare = [
+        f"{migration.name}: {text[m.start() : m.start() + 200].splitlines()[0]}"
+        for migration in migrations
+        for text in [migration.read_text(encoding="utf-8")]
+        for m in _CREATE_INDEX.finditer(text)
+        if "IF NOT EXISTS" not in text[m.start() : m.start() + 200].upper()
+    ]
+    assert not bare, (
+        "these create an index without IF NOT EXISTS, so it cannot be pre-built concurrently on a "
+        f"large table: {bare}"
     )

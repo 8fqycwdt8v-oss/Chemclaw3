@@ -618,7 +618,7 @@ dev = [
     { name = "ruff" },
     { name = "scipy-stubs", version = "1.17.1.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy-stubs", version = "1.18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "tblite" },
+    { name = "tblite", marker = "platform_machine == 'x86_64' or sys_platform != 'linux'" },
     { name = "types-pyyaml" },
     { name = "types-regex" },
 ]
@@ -685,7 +685,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.6" },
     { name = "scipy-stubs", specifier = ">=1.17.1.5" },
-    { name = "tblite", specifier = ">=0.7.0" },
+    { name = "tblite", marker = "platform_machine == 'x86_64' or sys_platform != 'linux'", specifier = ">=0.7.0" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20260518" },
     { name = "types-regex", specifier = ">=2026.7.19" },
 ]

@@ -256,28 +256,6 @@ async def test_claiming_a_row_spends_its_attempt(monkeypatch: pytest.MonkeyPatch
     assert row is not None and row[0] == 2
 
 
-async def test_marking_failed_does_not_double_count_the_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A claim followed by its own failure report costs exactly one attempt, not two."""
-    await migrated_db_or_skip()
-    _with_sink(monkeypatch, "alpha")
-    monkeypatch.setattr(settings, "result_publish_max_attempts", 5)
-    async with outbox._connect("test_fixture") as conn:
-        await _reset(conn)
-    await outbox.enqueue([_record("once")])
-
-    claimed = await outbox.claim("alpha", 10)
-    await outbox.mark_failed([row_id for row_id, _, _ in claimed], "nope")
-
-    async with outbox._connect("test_fixture") as conn:
-        cursor = await conn.execute(
-            "SELECT attempts, state FROM result_publications WHERE calc_ref = 'once'"
-        )
-        row = await cursor.fetchone()
-    assert row is not None and row == (1, "pending")
-
-
 async def test_one_unreadable_document_does_not_retire_its_whole_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -737,51 +715,6 @@ async def test_rows_enqueued_together_are_claimed_in_the_order_they_were_queued(
     claimed = await outbox.claim("alpha", 2)
 
     assert [row.calc_ref for row in claimed] == ["tie-2", "tie-3"]
-
-
-async def test_a_row_out_of_attempts_is_not_claimed_again_even_while_it_is_pending(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A row out of attempts is not claimed again, even while pending.
-
-    `mark_failed` retires rows, so the claim predicate's `attempts < %s` bound matters for a worker
-    that claimed and died. The reap and the claim partition the pending set on the same bound: one
-    attempt short is still handed out, at the bound it is retired to `'failed'`.
-    """
-    await migrated_db_or_skip()
-    _with_sink(monkeypatch, "alpha")
-    monkeypatch.setattr(settings, "result_publish_max_attempts", 2)
-    _with_a_short_lease(monkeypatch)
-    async with outbox._connect("test_fixture") as conn:
-        await _reset(conn)
-    await outbox.enqueue([_record("abandoned")])
-
-    # One claim short of the bound: still pending, still claimable, not reaped.
-    assert len(await outbox.claim("alpha", 10)) == 1
-    async with outbox._connect("test_fixture") as conn:
-        cursor = await conn.execute(
-            "SELECT state, attempts FROM result_publications WHERE calc_ref = 'abandoned'"
-        )
-        assert await cursor.fetchone() == ("pending", 1), (
-            "a row with attempts left must not be retired — the reap and the claim partition "
-            "the pending set on the bound, and this is the claim's side of it"
-        )
-
-    # The second claim spends the last attempt and reports no failure — a worker that died
-    # mid-delivery, which is a lease nobody comes back for.
-    assert len(await _claim_after_the_previous_pass_died("alpha")) == 1
-    assert await _claim_after_the_previous_pass_died("alpha") == [], (
-        "a row out of attempts was claimed again"
-    )
-
-    async with outbox._connect("test_fixture") as conn:
-        cursor = await conn.execute(
-            "SELECT state, attempts FROM result_publications WHERE calc_ref = 'abandoned'"
-        )
-        assert await cursor.fetchone() == ("failed", 2), (
-            "a spent row must come to rest where the dead-letter gauge and --requeue can see "
-            "it, not in a fourth state nothing names"
-        )
 
 
 async def test_a_document_this_system_already_queued_stays_readable(

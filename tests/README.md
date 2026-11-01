@@ -43,6 +43,7 @@ repository rather than of a function, and that no type checker can see:
 | `test_repo_map.py` | every directory has a README, and `ARCHITECTURE.md` matches the tree |
 | `test_deploy_chart.py` | the Containerfile COPY set, and chart ↔ entrypoint in **both** directions |
 | `test_helm_chart.py` | the chart's configuration keys and the app's `Settings`, both directions |
+| `test_impact.py` | the pull-request selector (`impact.py`, `impact_map.json`) narrows a run only when it can justify it and otherwise says FULL; refresh the map with `make impact-map` |
 | `test_decision_log.py` | ADR ids are unique and the ledger matches the files |
 | `test_no_egress.py` | no shipped module names a third-party data host (D-089) |
 | `test_vendored_source.py` | the one sanctioned vendored dataset stays the only escalation of that rule |
