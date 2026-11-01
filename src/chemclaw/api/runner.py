@@ -71,6 +71,7 @@ from chemclaw.api.events import (
     ErrorEvent,
     Event,
     JobStartedEvent,
+    QuestionEvent,
     TokenEvent,
     ToolCallEvent,
     ToolFailedEvent,
@@ -769,6 +770,9 @@ class _TurnLedger:
     tool_calls: int = 0
     tool_failures: int = 0
     tool_refusals: int = 0
+    # The turn ended by asking the chemist a question (`ask_clarifying_question`): the question is
+    # its ending, so it is neither a silent turn nor a failure.
+    asked_question: bool = False
     jobs_started: int = 0
     # The knowledge dimensions of a turn: whether it consulted the record, whether the answer cited
     # it, and whether anything was written back. Not derivable afterwards, so counted in
@@ -830,6 +834,8 @@ class _TurnLedger:
                 self.capture_calls = max(self.capture_calls - 1, 0)
         elif isinstance(event, JobStartedEvent):
             self.jobs_started += 1
+        elif isinstance(event, QuestionEvent):
+            self.asked_question = True
         elif isinstance(event, AnswerEvent):
             # Taken off the event so every count lives in this method, whichever path emitted the
             # answer.
@@ -1379,6 +1385,10 @@ def _empty_answer_event(
     """
     if ledger.answer_text.strip():
         return None
+    if ledger.asked_question:
+        # The `question` event is this turn's ending, written for the chemist to answer. Reporting
+        # it as "ended without producing an answer ... a failure" told them the opposite.
+        return None
     if ledger.loop_capped or ledger.spend_capped:
         # A capped turn is not a silent one: the cap has its own event, counter and outcome, and
         # naming it twice would contradict its `retryable` flag and fire the empty-answer alert,
@@ -1590,6 +1600,10 @@ def _settle_outcome(ledger: _TurnLedger) -> str:
     # must not be billed as answered. A disconnect after the answer still lands here, since the
     # cancellation arrives while suspended in that yield.
     if ledger.answered:
+        return "answered"
+    # A turn that ended on a question to the chemist did what it was for; it has no `AnswerEvent`
+    # because the question is its ending.
+    if ledger.asked_question and not ledger.cancelled:
         return "answered"
     # The same absence, told apart by whether the turn was cut short (`abandoned`) or ran to its own
     # end and said nothing (`empty_answer`).

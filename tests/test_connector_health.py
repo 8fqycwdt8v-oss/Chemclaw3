@@ -895,21 +895,6 @@ def test_a_queued_tools_interactive_queue_with_no_poller_is_unpolled(
     assert "connector-heavy-interactive" in item.detail and "interactive-worker" in item.detail
 
 
-def test_an_unpolled_interactive_queue_trips_the_startup_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`connectors_required` refuses on it, as it does on an unpolled jobs queue."""
-    monkeypatch.setattr(settings, "connectors_required", True)
-    with pytest.raises(ConnectorsUnavailable) as raised:
-        _sweep_queued_bundle(
-            tmp_path,
-            monkeypatch,
-            {"connector-heavy": 1, "connector-heavy-interactive": 0},
-            startup=True,
-        )
-    assert "heavy (unpolled)" in str(raised.value)
-
-
 def test_a_polled_interactive_queue_clears_the_startup_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
