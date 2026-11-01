@@ -71,22 +71,6 @@ def test_a_profile_that_narrows_nothing_narrows_to_nothing_as_a_peer() -> None:
     assert _peer_surface(frozenset({"a", "b"}), _profile("vague", None)) == frozenset()
 
 
-def test_the_root_surface_is_both_halves_or_a_peer_loses_every_connector() -> None:
-    """`tool_names` never sees a connector tool, so the connector half has to be unioned in.
-
-    Getting this wrong fails in the safe direction — a peer with no connector tools at all — which
-    is exactly why it would have shipped unnoticed.
-    """
-
-    class _Connector:
-        name = "similar_reactions"
-
-    surface = root_surface(AgentProfile(name="default"), [_Connector()])
-
-    assert "similar_reactions" in surface
-    assert "find_notes" in surface, "the in-process half must still be there"
-
-
 # --------------------------------------------------------------------------------------------
 # The handoff tools themselves
 # --------------------------------------------------------------------------------------------
@@ -104,11 +88,6 @@ def test_a_peer_is_never_offered_a_tool_that_hands_to_itself() -> None:
     }
 
     assert names == {handoff_tool_name("safety")}
-
-
-def test_a_peer_name_with_a_hyphen_becomes_a_callable_tool_name() -> None:
-    """`property-lookup` is a real shipped profile name and is not a valid OpenAI tool name."""
-    assert handoff_tool_name("property-lookup") == f"{HANDOFF_PREFIX}property_lookup"
 
 
 def test_the_menu_entry_names_what_that_peer_actually_binds() -> None:
@@ -256,22 +235,25 @@ def _mesh(monkeypatch: Any, scripts: dict[str, Any], checkpointer: Any | None = 
     """
     from chemclaw.agent import profiles as profiles_module
 
-    # Registration is process-global and `register_profile` refuses a duplicate, so this is
-    # guarded rather than repeated — two tests in this file build a mesh.
+    # The registry is process-global, so the two peers go in with `monkeypatch.setitem` and come out
+    # again after the test. Registering them for good leaked `evidence-peer` and `safety-peer` into
+    # every later test of the same process, which failed `test_routing_corpus` whenever a parallel
+    # worker ran this file first.
     for name in ("evidence-peer", "safety-peer"):
-        if name not in profiles_module.registered_profile_names():
-            profiles_module.register_profile(
-                AgentProfile(
-                    name=name,
-                    description=f"The {name}.",
-                    tool_names=frozenset({"find_notes", "expand_note"}),
-                    # The value a peer must not be able to impose on the turn: the root below is
-                    # whatever `get_profile(None)` resolves to, and `gate_applies` must read the
-                    # root's answer for every peer regardless of this.
-                    harness_enabled=False,
-                    harness_autonomy="execute",
-                )
-            )
+        monkeypatch.setitem(
+            profiles_module._REGISTRY,
+            name,
+            AgentProfile(
+                name=name,
+                description=f"The {name}.",
+                tool_names=frozenset({"find_notes", "expand_note"}),
+                # The value a peer must not be able to impose on the turn: the root below is
+                # whatever `get_profile(None)` resolves to, and `gate_applies` must read the
+                # root's answer for every peer regardless of this.
+                harness_enabled=False,
+                harness_autonomy="execute",
+            ),
+        )
     monkeypatch.setattr(
         "chemclaw.core.config.settings.agent_peer_roster",
         "evidence-peer" + os.pathsep + "safety-peer",

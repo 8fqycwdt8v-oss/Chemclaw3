@@ -33,6 +33,13 @@ FRONT_DOOR_POOLS = (
 # What a front-door process may open: two pools at `pg_pool_max_size` and the readiness probe's
 # one. Written as the sum rather than `3 × max_size` because that product is what the fleet budget
 # used to compute — 208 declared for a fleet opening 166, which refused a legal `maxReplicas: 9`.
+@pytest.fixture(autouse=True)
+def _own_pool_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count only the pools this test opens: earlier tests in the process leave theirs behind."""
+    monkeypatch.setattr(db, "_POOLS", {})
+    monkeypatch.setattr(db, "_FOREIGN_POOLS", [])
+
+
 def _front_door_ceiling() -> int:
     """The connections a front-door process may hold, as a sum over pools of unequal width."""
     return 2 * settings.pg_pool_max_size + 1

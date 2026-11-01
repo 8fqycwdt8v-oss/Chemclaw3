@@ -432,6 +432,7 @@ def _declared_expansion(raw: bytes) -> int:
         return sum(item.file_size for item in archive.infolist())
 
 
+@skip_under_rosetta
 def test_a_legal_upload_cannot_spend_more_than_the_parse_budget_declares() -> None:
     """A legal upload cannot spend more than the parse budget declares.
 

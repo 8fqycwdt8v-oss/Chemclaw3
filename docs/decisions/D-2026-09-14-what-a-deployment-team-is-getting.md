@@ -48,7 +48,7 @@ in the fourth section, and a verdict here would let them skip reading it.
 | Every connector this repository hosts authenticates its own `/mcp`; a declared `token_env` that is unset refuses | `tests/test_connector_identity.py` |
 | Layering: import direction between packages, and which third-party stack a package may import | `tests/test_layering.py`, `tests/test_third_party_layering.py` |
 | A migration is additive; a rollback re-applies its own grant file | `tests/test_migrations_are_additive.py`, `tests/test_database_privileges.py` |
-| The dependency closure carries no known vulnerability, blocking, in both workflows | `Makefile::deps-audit`, `tests/test_deploy_chart.py::test_the_dependency_audit_gates_every_branch_push_and_the_local_gate` |
+| The dependency closure carries no known vulnerability, blocking, in both workflows | `Makefile::deps-audit`, `tests/test_deploy_chart.py::test_the_dependency_audit_gates_every_pull_request_and_the_local_gate` |
 | The built image carries no fixable HIGH/CRITICAL, blocking, on pull requests too | `.github/workflows/image.yml`, `tests/test_deploy_chart.py::test_every_supply_chain_gate_the_runbook_names_actually_runs` |
 
 ## 2. Bounded — a ceiling exists and something enforces it
