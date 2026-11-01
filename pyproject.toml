@@ -288,7 +288,9 @@ dev = [
     # is derived here while the parameterisation behind it is now the server's, so the two can
     # still diverge in both directions; making them provably agree needs the server to publish the
     # list, which is a cross-repo contract rather than a dependency move.
-    "tblite>=0.7.0",
+    # No linux/aarch64 wheel exists, and the CI job image is native arm64: tests/test_solvents.py
+    # skips its three tblite checks there and runs them on macOS and x86-64.
+    "tblite>=0.7.0; sys_platform != 'linux' or platform_machine == 'x86_64'",
     # Parallel test execution, opt-in through `make test-parallel`
     # (`D-2026-09-13-four-workers-is-a-third-of-the-wall-clock-and-a-different-failure-set`).
     # A *dev* dependency and not a default: it also registers the `xdist_group` marker, and this
@@ -442,6 +444,8 @@ module = [
     "drfp",
     "openpyxl",
     "linear_operator.*",
+    # No linux/aarch64 wheel, so the arm64 CI image has no tblite to type-check against.
+    "tblite.*",
     # The Databricks SQL client is not a dependency of this repository: the warehouse driver module
     # is imported only where a binding names it, on a deployment that installed the client (see
     # `chemclaw/ingest/eln/warehouse/README.md`). Listed so `mypy --strict` checks that module's own

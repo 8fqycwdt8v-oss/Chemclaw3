@@ -819,6 +819,36 @@ def test_an_answer_of_nothing_but_whitespace_is_still_an_empty_answer() -> None:
     assert kept is None, "a real answer with surrounding whitespace must not be called empty"
 
 
+def test_a_turn_that_ended_by_asking_the_chemist_a_question_is_not_a_silent_failure() -> None:
+    """The question is the ending of the turn, so no "ended without an answer" error follows it.
+
+    Measured on a live run: `ask_clarifying_question` streamed its `question` event and the turn
+    then reported `empty_answer`, "this is a failure, not an empty result", to a chemist who had
+    just been asked something.
+    """
+    from chemclaw.agent.session import TurnSession
+    from chemclaw.api.events import QuestionEvent
+    from chemclaw.api.runner import _empty_answer_event, _settle_outcome
+    from chemclaw.api.runner_trace import ToolCallTrace
+
+    ledger = _ledger(answer_parts=[])
+    ledger.note_event(QuestionEvent(question="Which reaction do you mean?", options=[]))
+
+    before = METRICS.value("chemclaw_turn_empty_answers_total")
+    assert _empty_answer_event(TurnSession(session_id="s1"), ToolCallTrace(), ledger) is None
+    assert METRICS.value("chemclaw_turn_empty_answers_total") == before
+    assert _settle_outcome(ledger) == "answered"
+
+
+def test_a_question_does_not_excuse_a_turn_that_was_cancelled_or_errored() -> None:
+    from chemclaw.api.runner import _settle_outcome
+
+    asked_then_cancelled = _ledger(answer_parts=[], asked_question=True, cancelled=True)
+    assert _settle_outcome(asked_then_cancelled) == "abandoned"
+    asked_then_failed = _ledger(answer_parts=[], asked_question=True, error_code="boom")
+    assert _settle_outcome(asked_then_failed) == "errored"
+
+
 def test_the_sentence_does_not_read_as_two_sentences_with_a_stray_bracket() -> None:
     """The session id closes the sentence rather than trailing it after a full stop."""
     for message in (

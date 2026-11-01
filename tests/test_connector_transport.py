@@ -564,6 +564,45 @@ def test_a_full_backend_reaches_the_caller_as_full_not_as_broken() -> None:
     assert "internal error" not in message
 
 
+def test_a_dependency_outage_reaches_the_model_in_its_own_words_and_stays_retryable() -> None:
+    """An outage's sentence reaches the caller, behind the marker that keeps it a retryable fault.
+
+    Measured on a live run: the calculation server was unreachable, the connector logged the exact
+    cause, and the model was told only "an internal error occurred" and called it "likely a
+    transient service issue". `CalcServerError` is a `SubsystemUnavailableError`, whose message is
+    written for the chemist; the sanitizer replaced it because it is not a `ValueError`.
+    """
+    from chemclaw.connectors.calc.remote import CalcServerError
+    from chemclaw.core.mcp_session import SERVER_INTERNAL_ERROR, server_marked
+
+    server = FastMCP("outage-probe")
+
+    @server.tool()
+    async def down() -> str:
+        """Raise what a composed calc tool raises when the calculation server does not answer."""
+        raise CalcServerError("the calculation service is not answering, so no calculation was run")
+
+    app = connector_app(server, name="outage-probe")
+    port = _free_port()
+
+    async def _call() -> str:
+        spec = _mcp_connection(
+            cast(ConnectorManifest, SimpleNamespace(name="outage-probe")),
+            _endpoint(f"http://127.0.0.1:{port}/mcp", "down"),
+        )
+        async with AsyncExitStack() as stack:
+            tools, unreachable = await open_connector_specs(stack, [spec])
+            assert not unreachable
+            result = await next(t for t in tools if t.name == "down").ainvoke({})
+            return str(result[0]["text"] if isinstance(result, list) else result)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    with ServerThread(app, port):
+        message = asyncio.run(_call())
+    assert "the calculation service is not answering" in message, message
+    assert server_marked(message, SERVER_INTERNAL_ERROR), "the client would no longer retry it"
+
+
 def test_the_connector_server_entrypoint_configures_the_process_before_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

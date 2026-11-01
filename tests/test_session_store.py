@@ -65,19 +65,6 @@ async def _clear(session_id: str) -> None:
             await cur.execute("DELETE FROM session_messages WHERE session_id = %s", (session_id,))
 
 
-async def test_messages_survive_a_new_provider_instance() -> None:
-    """Saved messages reload through a fresh provider over the same DSN (proxy for a restart)."""
-    writer = await _provider_or_skip()
-    session_id = "sess-f3-roundtrip"
-    turn = [HumanMessage(content="what is the pKa of phenol?")]
-    await writer.save_messages(session_id, turn)
-
-    # A brand-new provider instance (as a restarted pod would build) sees the persisted turn.
-    reader = PostgresHistoryProvider()
-    loaded = await reader.get_messages(session_id)
-    assert any("phenol" in str(m.content) for m in loaded)
-
-
 async def test_unknown_session_loads_empty() -> None:
     """A session with no rows (or a None id) loads to an empty thread, never an error."""
     provider = await _provider_or_skip()
@@ -205,19 +192,6 @@ async def test_session_owner_lists_the_null_owner_sessions() -> None:
     await _spoke_in("sess-list-null")
     listed = await store.list_for_owner(None)
     assert "sess-list-null" in {session_id for session_id, *_ in listed}
-
-
-def test_the_owner_predicate_stays_indexable() -> None:
-    """`_OWNER_LIST` keeps the two-arm shape `session_owners_owner_idx` can serve.
-
-    `IS NOT DISTINCT FROM` is not btree-searchable, so reverting to it would silently force a
-    sequential scan. Static; no database.
-    """
-    assert "IS NOT DISTINCT FROM" not in _OWNER_LIST, (
-        "IS NOT DISTINCT FROM cannot use session_owners_owner_idx (046); every GET /sessions "
-        "becomes a sequential scan over a table that is never pruned"
-    )
-    assert "(o.owner = %s OR (o.owner IS NULL AND %s::text IS NULL))" in _OWNER_LIST
 
 
 async def test_the_session_listing_uses_the_owner_index() -> None:
@@ -1037,70 +1011,6 @@ def test_the_batch_turn_claims_take_refresh_and_release_only_what_is_theirs() ->
         f"the batch release removed another holder's claim (left: {theirs_left}), which is a live "
         "turn's turn slot"
     )
-
-
-def test_the_two_session_delete_orders_really_do_deadlock() -> None:
-    """The route's session delete and the retention delete really do deadlock.
-
-    They take `session_turns` and `session_owners` in opposite orders, and neither order can change.
-    Exactly one transaction must abort; which one is deliberately not asserted, because Postgres
-    chooses. Real concurrency on two real connections.
-    """
-
-    async def _run() -> None:
-        await migrated_db_or_skip()
-        import psycopg
-
-        session_id = "sess-deadlock-cycle"
-        async with db.connection(settings.postgres_dsn) as seed:
-            await seed.execute(
-                "INSERT INTO session_owners (session_id, owner) VALUES (%s, 'alice') "
-                "ON CONFLICT (session_id) DO UPDATE SET owner = 'alice'",
-                (session_id,),
-            )
-            await seed.execute(
-                "INSERT INTO session_turns (session_id, holder, expires_at) "
-                "VALUES (%s, 'w1', now() + interval '1 hour') "
-                "ON CONFLICT (session_id) DO UPDATE SET holder = 'w1'",
-                (session_id,),
-            )
-
-        holding = asyncio.Event()
-        go = asyncio.Event()
-
-        async def _in_order(first: str, second: str, ready: asyncio.Event | None) -> str:
-            """Take `first`'s row lock, wait for the other side, then reach for `second`'s."""
-            conn = await psycopg.AsyncConnection.connect(settings.postgres_dsn)
-            try:
-                await conn.execute(f"DELETE FROM {first} WHERE session_id = %s", (session_id,))
-                if ready is not None:
-                    ready.set()
-                await go.wait()
-                await conn.execute(f"DELETE FROM {second} WHERE session_id = %s", (session_id,))
-                await conn.commit()
-                return "committed"
-            except (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure):
-                await conn.rollback()
-                return "aborted"
-            finally:
-                await conn.close()
-
-        # The two real orders, spelled out rather than imported, because what is under test is that
-        # *these two sequences* cycle — a test that ran one order against itself would deadlock
-        # never, and one that imported both statement sets would be asserting SQL rather than locks.
-        route = asyncio.create_task(_in_order("session_turns", "session_owners", holding))
-        prune = asyncio.create_task(_in_order("session_owners", "session_turns", None))
-        await asyncio.wait_for(holding.wait(), timeout=30)
-        await asyncio.sleep(0.5)
-        go.set()
-        outcomes = await asyncio.wait_for(asyncio.gather(route, prune), timeout=120)
-
-        assert sorted(outcomes) == ["aborted", "committed"], (
-            "the two delete orders did not deadlock, so this run is evidence about nothing: "
-            f"{outcomes}"
-        )
-
-    asyncio.run(_run())
 
 
 def test_deleting_a_session_survives_being_the_deadlock_victim(

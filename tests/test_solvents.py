@@ -5,6 +5,7 @@ in it. `require_supported_solvents` refuses a durable calc job at launch in both
 solvent shapes.
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -56,6 +57,13 @@ json.dump(accepted, sys.stdout)
 """
 
 
+#: tblite publishes no linux/aarch64 wheel, so the arm64 CI image installs without it (the marker in
+#: `pyproject.toml`). The three checks that ask tblite skip there and run on macOS and x86-64.
+_needs_tblite = pytest.mark.skipif(
+    importlib.util.find_spec("tblite") is None, reason="tblite has no wheel for this platform"
+)
+
+
 def _tblite_accepted(names: Iterable[str]) -> set[str]:
     """The names the installed tblite will actually run GFN2-xTB with as an ALPB solvent.
 
@@ -77,6 +85,7 @@ def _tblite_accepted(names: Iterable[str]) -> set[str]:
     return set(accepted)
 
 
+@_needs_tblite
 def test_every_name_in_the_set_is_one_tblite_accepts() -> None:
     """The constant may not advertise a solvent the installed method cannot run.
 
@@ -89,6 +98,7 @@ def test_every_name_in_the_set_is_one_tblite_accepts() -> None:
     )
 
 
+@_needs_tblite
 def test_no_solvent_tblite_accepts_is_missing_from_the_set() -> None:
     """The constant may not omit a solvent the method supports.
 
@@ -120,6 +130,7 @@ def test_no_solvent_tblite_accepts_is_missing_from_the_set() -> None:
     )
 
 
+@_needs_tblite
 def test_the_probe_leaves_this_process_free_of_tblite() -> None:
     """Asking tblite loads its OpenMP runtime into the child only, so a later torch import lives.
 

@@ -266,7 +266,7 @@ def test_recorded_runs_aggregate_across_passes_and_an_empty_file_is_refused(
         """Built through the constructor, because `load_recorded_runs` validates what it reads.
 
         `model_copy(update=...)` would assign the one observation this module records past the
-        boundary production crosses (`tests/test_model_copy_fixtures.py`).
+        boundary production crosses.
         """
         return ArmRun(
             task_id="dl-01",

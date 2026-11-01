@@ -312,6 +312,10 @@ def test_readyz_is_degraded_not_unready_while_the_corpus_holds_two_embedding_con
                 )
             await conn.commit()
 
+    # What the corpus says before this test's row: rows another test in this process left behind
+    # are not this test's to judge, so the end state is compared with this, not with "clean".
+    with _client(_FakeAgent()) as client:
+        before = client.get("/readyz").json().get("embedding_corpus")
     try:
         asyncio.run(_stamp("openai_compatible:ep-abc:d768:other-model|ntv3"))
         with _client(_FakeAgent()) as client:
@@ -323,7 +327,7 @@ def test_readyz_is_degraded_not_unready_while_the_corpus_holds_two_embedding_con
     with _client(_FakeAgent()) as client:
         res = client.get("/readyz")
     assert res.status_code == 200
-    assert "embedding_corpus" not in res.json()
+    assert res.json().get("embedding_corpus") == before, "removing the row did not undo its effect"
 
 
 def test_readyz_stays_ready_when_the_schema_is_ahead_of_the_image(

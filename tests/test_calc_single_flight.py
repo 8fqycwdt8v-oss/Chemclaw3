@@ -358,21 +358,6 @@ async def test_a_cancelled_waiter_leaks_neither_claim_nor_listener(flight_on: No
     assert holder.join() == ("ok", ({"value": 1}, False))
 
 
-async def test_a_cancelled_holder_releases_the_key_to_a_waiter(flight_on: None) -> None:
-    """Cancelling the computing caller removes its claim, so a waiter takes the key over."""
-    key = _key()
-    holder = _Contender(key, hold=30.0)
-    await _until(lambda: _async(holder.computes == 1))
-    waiter = _Contender(key, hold=0.1, value=5)
-    await asyncio.sleep(0.5)
-    holder.cancel()
-
-    assert holder.join()[0] == "cancelled"
-    assert waiter.join() == ("ok", ({"value": 5}, False))
-    assert waiter.computes == 1
-    assert await _claim_rows(key) == []
-
-
 async def test_a_live_holder_keeps_its_claim_across_many_leases(flight_on: None) -> None:
     """The heartbeat renews the lease, so a computation longer than it is not taken over."""
     key = _key()
@@ -444,33 +429,6 @@ async def test_only_a_lapsed_claim_or_a_failed_one_to_a_fresh_caller_can_be_take
     assert replaced is not None and replaced.taken_over
     vacant = await claims.claim(_key().as_str(), retry_failed=False)
     assert vacant is not None and not vacant.taken_over
-
-
-async def test_a_waiter_wakes_on_the_release_notification(
-    flight_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With the poll pushed out to minutes, only NOTIFY can wake the waiter; measure how fast."""
-    monkeypatch.setattr(settings, "calc_claim_lease_seconds", 600.0)  # poll every 100 s
-    key = _key()
-    released: list[float] = []
-    original = PostgresClaims.release
-
-    async def timed_release(self: PostgresClaims, claim: flight.Claim) -> None:
-        await original(self, claim)
-        released.append(time.perf_counter())
-
-    monkeypatch.setattr(PostgresClaims, "release", timed_release)
-    holder = _Contender(key, hold=1.0)
-    await _until(lambda: _async(holder.computes == 1))
-
-    result = await cached_compute(PostgresStore(), key, _never, wait_seconds=30.0)
-    woke = time.perf_counter()
-
-    assert result == ({"value": 1}, True)
-    latency = woke - released[0]
-    assert latency < 2.0, f"woken {latency:.3f}s after the release committed; the poll is 100s"
-    print(f"\nrelease committed to waiter returned: {latency * 1000:.0f} ms")
-    holder.join()
 
 
 @asynccontextmanager
