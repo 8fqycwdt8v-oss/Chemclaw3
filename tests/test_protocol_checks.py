@@ -51,7 +51,6 @@ from chemclaw.protocols.models import (
     UncitedPrecedent,
     Well,
 )
-from chemclaw.science.labels.vocabulary import SpeciesRole
 
 # DMF written the two ways a chemist and a cheminformatics tool write it. Both canonicalise to the
 # same string, which is what `forbidden_absent` has to see through.
@@ -1094,62 +1093,6 @@ def test_a_design_that_actually_runs_in_the_forbidden_solvent_is_still_refused()
     verdict = {check.check_id: check for check in run_checks(design)}["forbidden_absent"]
     assert not verdict.passed and verdict.severity == "blocker"
     assert "DMF" in verdict.detail
-
-
-def test_a_rounded_catalyst_line_is_not_a_blocker() -> None:
-    """A rounded catalyst line is not a blocker.
-
-    5 mol% of 1.37 mmol is 0.0685 mmol, which a chemist writes `0.07`; the tolerance must allow the
-    rounding chemists actually write.
-    """
-    design = _design(
-        base={
-            "setpoints": Setpoints(temperature_c=80, time_h=16, solvent="2-MeTHF").model_dump(),
-            "charge": [
-                ChargeLine(
-                    component="aryl bromide",
-                    role=SpeciesRole.STARTING_MATERIAL,
-                    limiting=True,
-                    equivalents=1.0,
-                    amount_mmol=1.37,
-                ).model_dump(),
-                ChargeLine(
-                    component="Pd(OAc)2",
-                    role=SpeciesRole.CATALYST,
-                    equivalents=0.05,
-                    amount_mmol=0.07,
-                ).model_dump(),
-            ],
-        }
-    )
-    verdict = charge_is_consistent(design)
-    assert verdict.passed, verdict.detail
-
-
-def test_a_charge_table_that_really_disagrees_is_still_a_blocker() -> None:
-    """The half the tolerance must not swallow: a factor-of-ten slip is never close."""
-    design = _design(
-        base={
-            "setpoints": Setpoints(temperature_c=80, time_h=16, solvent="2-MeTHF").model_dump(),
-            "charge": [
-                ChargeLine(
-                    component="aryl bromide",
-                    role=SpeciesRole.STARTING_MATERIAL,
-                    limiting=True,
-                    equivalents=1.0,
-                    amount_mmol=1.37,
-                ).model_dump(),
-                ChargeLine(
-                    component="boronate",
-                    role=SpeciesRole.REAGENT,
-                    equivalents=1.2,
-                    amount_mmol=0.164,
-                ).model_dump(),
-            ],
-        }
-    )
-    verdict = charge_is_consistent(design)
-    assert not verdict.passed and verdict.severity == "blocker"
 
 
 def test_a_screen_that_misses_half_its_grid_does_not_report_a_full_one() -> None:

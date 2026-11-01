@@ -968,7 +968,10 @@ def test_the_prompt_does_not_call_every_marked_refusal_an_account_decision() -> 
     entitlements; sending a chemist to request access for them is wrong.
     """
     from chemclaw.agent.authz import AuthorizationError
+    from chemclaw.agent.profile_discovery import load_profiles
     from chemclaw.skills.backends import SkillsReadOnlyRefusal  # noqa: F401  (registers it)
+
+    load_profiles()  # "safety" is a file profile; an earlier test used to load it for this one
 
     def subclasses(cls: type) -> set[type]:
         children: list[type] = cls.__subclasses__()
