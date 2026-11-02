@@ -343,7 +343,8 @@ def parse_document(name: str, raw: bytes, declared_type: str | None = None) -> P
     if parser is None:
         raise DocumentParseError(
             f"{name} ({content_type}) is not a supported format. Supported: "
-            f"{', '.join(sorted(EXTENSIONS))}. Spectra and image formats need OCR/vision "
+            f"{', '.join(sorted(EXTENSIONS))}; a PNG or JPEG picture of one structure can be "
+            "attached to a conversation. Spectra and other image formats need OCR/vision "
             "ingestion, which is not built — exporting the relevant text or table is the "
             "reliable path today."
         )

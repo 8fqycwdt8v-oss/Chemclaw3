@@ -5193,9 +5193,13 @@ def test_the_fleet_manifest_path_is_the_path_the_image_has() -> None:
         "the image no longer builds its virtualenv at `.venv` in the workdir, which is where "
         "`extraConnectors.contractsPath` is derived from"
     )
-    assert re.search(r"^RUN uv sync --frozen\b", containerfile, flags=re.MULTILINE), (
-        "the image no longer installs with `uv sync --frozen`"
-    )
+    # The command may follow a `--mount=type=secret` option and a `GIT_CONFIG_GLOBAL=` assignment:
+    # the git dependency's credential is a BuildKit secret for this one RUN.
+    assert re.search(
+        r"^RUN (?:--mount=\S+ \\\n\s*)?(?:\w+=\S+ )*uv sync --frozen\b",
+        containerfile,
+        flags=re.MULTILINE,
+    ), "the image no longer installs with `uv sync --frozen`"
     installed = chemclaw_contracts.manifests_dir().relative_to(Path(sys.prefix))
     assert installed.parts[0] == "lib" and installed.parts[2:] == (
         "site-packages",
