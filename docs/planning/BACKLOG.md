@@ -160,7 +160,7 @@ Standings derived at `temporalio` 1.31.0, `langchain` 1.3.15, `langgraph` 1.2.11
 - **A site-supplied compound identifier on a published result** — no joining system named · *Revisit:* a result sink has a live target.
 - **Tabular foundation model** (TabPFN/TabICL) — BoFire answers "which next" · *Revisit:* few-shot trend prediction over tables is needed; check licence.
 - **Generic-document OCR** — structured formats are covered · *Revisit:* `skipped_scan` is material and a machine-read citation marker is decided.
-- **Hand-drawn structures and spectra images** — unsolved accuracy · *Revisit:* review-grade OCR-for-structures, or a correction surface.
+- **Spectra images** — unsolved accuracy; a picture of one structure is read by the fleet's `ocsr` server (`D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader`) · *Revisit:* a reader for spectra, or a correction surface.
 - **Legacy binary Office** (`.doc`, `.xls`, `.ppt`, `.msg`) — no offline reader · *Revisit:* `make share-estimate` shows a material count.
 - **Mass balance beyond element subsumption** — exports lack coefficients and masses · *Revisit:* an export carries either.
 - **Universal ingest abstraction** — every source fits `ElnAdapter` · *Revisit:* a cursored source that does not.

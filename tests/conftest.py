@@ -30,7 +30,14 @@ from chemclaw.core.config import settings
 from chemclaw.ingest.eln.warehouse.connect import forget_open_warehouses as _forget_warehouses
 from chemclaw.kg.record import NoteWrite, WriteOutcome
 from chemclaw.retrieval.vectors.registry import forget_vector_store as _forget_vector_store
-from tests.pg import create_test_schema, drop_test_schema, schema_dsn
+from tests.pg import (
+    create_test_schema,
+    database_dsn,
+    drop_test_schema,
+    ensure_database,
+    schema_dsn,
+    worker_database,
+)
 
 # `pytester` runs a throwaway pytest session inside a tmp dir, which is the only way to observe
 # what a hook in *this* file does to a collected item's markers. Enabled here because pytest only
@@ -123,15 +130,27 @@ def isolated_postgres_schema() -> Iterator[None]:
     per test.
     """
     base_dsn = settings.postgres_dsn
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    patch = pytest.MonkeyPatch()
     try:
+        if worker:
+            # A database per xdist worker, so names a test fixes (a schema, a `public` table) are
+            # its worker's alone; the per-process schema below still isolates within it.
+            database = worker_database(base_dsn, worker)
+            asyncio.run(ensure_database(base_dsn, database))
+            for name in _ISOLATED_DSN_SETTINGS:
+                configured = str(getattr(settings, name))
+                if configured:
+                    patch.setattr(settings, name, database_dsn(configured, database))
+            base_dsn = settings.postgres_dsn
         asyncio.run(create_test_schema(base_dsn))
     except (psycopg.Error, ConnectionError):  # pragma: no cover - env-dependent
+        patch.undo()
         yield  # no reachable database; the Postgres tests skip themselves
         return
 
-    patch = pytest.MonkeyPatch()
     redirect_dsns_to_test_schema(patch)
-    if os.environ.get("PYTEST_XDIST_WORKER"):
+    if worker:
         # Every xdist worker draws its own pools against one server; a small pool per worker keeps
         # `-n 4` well inside a stock `max_connections` of 100.
         patch.setattr(settings, "pg_pool_max_size", min(settings.pg_pool_max_size, _XDIST_POOL))

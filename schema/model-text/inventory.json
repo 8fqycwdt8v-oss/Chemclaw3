@@ -22,15 +22,15 @@
   "overlay": null,
   "profile": "default",
   "prefix": {
-    "tool_schemas": 64622,
+    "tool_schemas": 64727,
     "instructions": 3934,
     "skill_descriptions": 3283,
-    "total": 71839
+    "total": 71944
   },
   "totals": {
     "every-request": {
       "entries": 180,
-      "tokens": 72483
+      "tokens": 72588
     },
     "conditional": {
       "entries": 18,
@@ -1049,9 +1049,9 @@
       "kind": "tool-docstring",
       "owner": "src/chemclaw/agent/attachments.py:list_attachments",
       "residence": "every-request",
-      "tokens": 165,
-      "chars": 641,
-      "sha256": "c297836acc76d890",
+      "tokens": 227,
+      "chars": 889,
+      "sha256": "4eefc99773388a03",
       "also_counted_in": [
         "tool:list_attachments"
       ]
@@ -1169,9 +1169,9 @@
       "kind": "tool-docstring",
       "owner": "src/chemclaw/agent/attachments.py:read_attachment",
       "residence": "every-request",
-      "tokens": 125,
-      "chars": 484,
-      "sha256": "29c55e38de385eb3",
+      "tokens": 162,
+      "chars": 630,
+      "sha256": "e4a9b79319583576",
       "also_counted_in": [
         "tool:read_attachment"
       ]
@@ -4436,9 +4436,9 @@
       "kind": "tool-schema",
       "owner": "src/chemclaw/agent/attachments.py:list_attachments",
       "residence": "every-request",
-      "tokens": 214,
-      "chars": 839,
-      "sha256": "4838d949716544a3"
+      "tokens": 279,
+      "chars": 1099,
+      "sha256": "baf47e57cc13dcb5"
     },
     {
       "id": "tool:list_watches",
@@ -4589,9 +4589,9 @@
       "kind": "tool-schema",
       "owner": "src/chemclaw/agent/attachments.py:read_attachment",
       "residence": "every-request",
-      "tokens": 185,
-      "chars": 723,
-      "sha256": "b482c8e8483d3705"
+      "tokens": 225,
+      "chars": 884,
+      "sha256": "fb398ff83c58bd3b"
     },
     {
       "id": "tool:read_exhibit",

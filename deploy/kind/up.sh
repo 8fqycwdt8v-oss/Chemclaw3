@@ -69,7 +69,7 @@ readonly MCP_REPO="$(REPO_ROOT="$MAIN_CHECKOUT"; sibling_repo CHEMCLAW_MCP_REPO 
 
 # Every fleet server this lane deploys, and the chart connector each one serves (blank: a backend
 # core dials directly, not a bound connector — `calc_server_url`, `rxnlabel_server_url`).
-readonly -a FLEET=(calc chem chembl kinetics props pyexec rxnlabel rxnpredict safety suitability thermalsafety unitops)
+readonly -a FLEET=(calc chem chembl kinetics ocsr props pyexec rxnlabel rxnpredict safety suitability thermalsafety unitops)
 connector_of() { case "$1" in calc | rxnlabel) printf '' ;; *) printf '%s' "$1" ;; esac; }
 
 require_tools() {
@@ -135,7 +135,8 @@ load_images() {
   [ "$mode" = load ] || return 0
   have "chemclaw/core:$CORE_TAG" \
     || die "chemclaw/core:$CORE_TAG is neither on the host nor in the node — build it first:
-  docker build -f deploy/Containerfile -t chemclaw/core:$CORE_TAG ."
+  SIBLING_REPO_TOKEN=<read token> SERVER_URL=http://192.0.2.10:3030 infra/ci/repo-git-auth.sh gitconfig /tmp/repo-gitconfig
+  docker build -f deploy/Containerfile --secret id=repo_gitconfig,src=/tmp/repo-gitconfig -t chemclaw/core:$CORE_TAG ."
   if [ ${#MISSING[@]} -gt 0 ]; then
     warn "not available, deployed without: ${MISSING[*]}"
   fi

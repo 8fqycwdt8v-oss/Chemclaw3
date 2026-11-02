@@ -32,6 +32,7 @@ from bofire.data_models.features.api import (
     ContinuousOutput,
 )
 from bofire.data_models.objectives.api import MaximizeObjective, MinimizeObjective
+from bofire.data_models.priors.api import GreaterThan
 from bofire.data_models.strategies.api import (
     DoEStrategy as DoESpec,
 )
@@ -53,6 +54,7 @@ from bofire.surrogates import api as surrogate_api
 from bofire.utils.doe import get_generator
 from botorch.exceptions.errors import BotorchError, InfeasibilityError, ModelFittingError
 from linear_operator.utils.errors import NanError, NotPSDError
+from pydantic import BaseModel
 
 from chemclaw.core.config import settings
 from chemclaw.core.errors import ChemclawError
@@ -403,6 +405,42 @@ def _require_fresh_points_exist(
     )
 
 
+#: BoTorch's own default floor on a GP lengthscale, "for numerical stability". BoFire's default
+#: kernels leave the lengthscale unconstrained (softplus-positive only), so L-BFGS-B can drive it
+#: to an exact 0.0, outside its log-normal prior's support: the fit then raises. Platform BLAS
+#: differences decide whether a given fit gets there (linux/arm64 did on test_bo.py).
+LENGTHSCALE_FLOOR = 2.5e-2
+
+
+def _floor_lengthscales(kernel: Any) -> Any:
+    """Return `kernel` with every unconstrained lengthscale floored, nested kernels included."""
+    fields = type(kernel).model_fields
+    updates: dict[str, Any] = {}
+    if "lengthscale_constraint" in fields and kernel.lengthscale_constraint is None:
+        updates["lengthscale_constraint"] = GreaterThan(lower_bound=LENGTHSCALE_FLOOR)
+    for name in fields:
+        value = getattr(kernel, name)
+        if isinstance(value, BaseModel) and "type" in type(value).model_fields:
+            updates[name] = _floor_lengthscales(value)
+        elif isinstance(value, list) and value and all(isinstance(v, BaseModel) for v in value):
+            updates[name] = [_floor_lengthscales(v) for v in value]
+    return kernel.model_copy(update=updates)
+
+
+def _with_lengthscale_floor(specification: Any) -> Any:
+    """The strategy specification with `LENGTHSCALE_FLOOR` on every surrogate's kernels."""
+    specs = specification.surrogate_specs
+    surrogates = [
+        surrogate.model_copy(update={"kernel": _floor_lengthscales(surrogate.kernel)})
+        if getattr(surrogate, "kernel", None) is not None
+        else surrogate
+        for surrogate in specs.surrogates
+    ]
+    return specification.model_copy(
+        update={"surrogate_specs": specs.model_copy(update={"surrogates": surrogates})}
+    )
+
+
 def _fitted_strategy(
     problem: OptimizationProblem, observations: list[Observation], seed: int | None
 ) -> tuple[Any, pd.DataFrame]:
@@ -422,7 +460,7 @@ def _fitted_strategy(
         if len(problem.objectives) > 1
         else SoboStrategy(domain=domain, seed=resolved)
     )
-    strategy = strategies.map(specification)
+    strategy = strategies.map(_with_lengthscale_floor(specification))
     frame = _observations_to_frame(problem, observations)
     context = f"fitting the surrogate to {len(observations)} observation(s)"
     with _translating_surrogate_errors(problem, context):

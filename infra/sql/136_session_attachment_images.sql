@@ -1,0 +1,21 @@
+-- A picture a chemist uploads keeps its bytes, so the structure drawn in it can be read
+-- (D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader).
+--
+-- `120` stored the parsed text of an upload and never its bytes, because text was all any read
+-- needed. A PNG or JPEG has no text: the `ocsr` fleet server reads the structure in it from the
+-- bytes, which the turn passes into the call by the upload's name. So `image` holds those bytes,
+-- for pictures only (`agent/attachments._image_upload`, at most `attachment_max_image_bytes`), and
+-- `body` holds this system's one-line description of the picture, never content read out of it,
+-- so `session_attachments_evicted_has_no_body` still holds for every row. A document's row leaves
+-- `image` NULL.
+--
+-- **The bytes follow the row's four disposals with no new path.** The per-session bound clears
+-- `image` with `body` (`agent/attachments._EVICT`) and counts a picture's bytes in `byte_size`; a
+-- session delete, an erasure and the retention sweep delete the whole row, bytes included.
+--
+-- **Rolling back keeps working.** A nullable column the pre-136 image never names: it lists a
+-- picture as a short document whose text is the description, and its eviction clears `body` but
+-- not `image`. No read serves an evicted row's bytes, and the row's own disposal still takes them;
+-- after rolling forward, `UPDATE session_attachments SET image = NULL WHERE evicted_at IS NOT NULL`
+-- frees them at once.
+ALTER TABLE session_attachments ADD COLUMN IF NOT EXISTS image BYTEA;
