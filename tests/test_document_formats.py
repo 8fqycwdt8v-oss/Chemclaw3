@@ -6,18 +6,27 @@ rather than returned as an empty document. Every fixture is built by the format'
 (`tests/document_fixtures.py`), never a checked-in blob.
 """
 
+import base64
 import io
 import time
 import zipfile
 
 import pytest
 
-from chemclaw.agent.attachments import AttachmentError, content_type_for, parse_attachment
+from chemclaw.agent.attachments import (
+    AttachmentError,
+    content_type_for,
+    parse_attachment,
+    parse_attachment_isolated,
+)
+from chemclaw.core.config import settings
+from chemclaw.ingest.documents.formats import SUPPORTED_EXTENSIONS
 from chemclaw.ingest.documents.parse import _decode
 from tests.document_fixtures import (
     _blank_pdf_bytes,
     _docx_bytes,
     _highly_compressible_xlsx_bytes,
+    _image_bytes,
     _pptx_bytes,
     _text_pdf_bytes,
     _unbalanced_quote_csv_bytes,
@@ -194,12 +203,82 @@ def test_the_allowlist_is_still_closed_and_refuses_by_name() -> None:
     assert ".pdf" in message
     assert ".xlsx" in message
     assert "OCR" in message
+    # A picture of one structure is the one image an upload keeps, and the refusal says so.
+    assert "PNG or JPEG" in message
 
 
 def test_a_binary_upload_never_reaches_a_text_parser() -> None:
-    """The old failure mode: bytes that are not text being decoded into plausible-looking noise."""
-    with pytest.raises(AttachmentError):
+    """The old failure mode: bytes that are not text being decoded into plausible-looking noise.
+
+    A PNG signature with no image header behind it is neither a picture nor text: refused as an
+    unreadable PNG, not parsed and not kept.
+    """
+    with pytest.raises(AttachmentError, match="not a readable PNG or JPEG"):
         parse_attachment("image.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+
+
+# --- a picture is kept as bytes, by what its bytes are -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("image_format", "content_type"), [("PNG", "image/png"), ("JPEG", "image/jpeg")]
+)
+def test_a_png_or_jpeg_is_kept_as_a_picture_and_never_parsed(
+    image_format: str, content_type: str
+) -> None:
+    """The bytes are kept whole; the text is this system's description, not content of the file."""
+    raw = _image_bytes(image_format, 64, 48)
+    attachment = parse_attachment(f"structure.{image_format.lower()}", raw)
+    assert attachment.is_image
+    assert attachment.content_type == content_type
+    assert attachment.image == raw
+    assert "64 x 48 pixels" in attachment.text
+    assert f"{len(raw)} bytes" in attachment.text
+
+
+def test_the_bytes_decide_what_an_upload_is_not_its_name() -> None:
+    """A picture under any name is a picture; a name or declared type claiming one is not enough."""
+    picture = _image_bytes("PNG")
+    assert parse_attachment("structure.txt", picture, "text/plain").is_image
+    with pytest.raises(AttachmentError, match="bytes are neither"):
+        parse_attachment("structure.png", b"temp,yield\n80,0.91\n")
+    with pytest.raises(AttachmentError, match="bytes are neither"):
+        parse_attachment("runs.csv", b"temp,yield\n80,0.91\n", "image/jpeg")
+
+
+def test_a_picture_over_its_own_cap_is_refused_below_the_upload_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`attachment_max_image_bytes` is what bounds the base64 a tool call carries."""
+    raw = _image_bytes("PNG")
+    monkeypatch.setattr(settings, "attachment_max_image_bytes", len(raw) - 1)
+    assert len(raw) < settings.attachment_max_bytes
+    with pytest.raises(AttachmentError, match="the limit for a picture"):
+        parse_attachment("big.png", raw)
+
+
+def test_the_isolated_upload_path_keeps_a_picture_without_parsing_it() -> None:
+    """The route's path recognises a picture before any parse child is asked for."""
+    raw = _image_bytes("JPEG")
+    attachment = parse_attachment_isolated("photo.jpg", raw)
+    assert attachment.image == raw
+
+
+def test_the_default_picture_cap_fits_one_temporal_payload() -> None:
+    """The default picture cap leaves room for the call's JSON under Temporal's payload warning.
+
+    360,000 bytes encode to at most 480,000 characters; the warning is at 512 KiB.
+    """
+    encoded = base64.b64encode(b"\0" * settings.attachment_max_image_bytes)
+    assert len(encoded) <= 480_000
+    assert 512 * 1024 - len(encoded) >= 32_000
+
+
+def test_a_share_crawl_still_opens_no_picture_and_other_image_formats_stay_refused() -> None:
+    """Pictures are an upload's, not the crawl's; a GIF has no reader at all."""
+    assert not {".png", ".jpg", ".jpeg"} & SUPPORTED_EXTENSIONS
+    with pytest.raises(AttachmentError, match="OCR"):
+        parse_attachment("scheme.gif", b"GIF89a" + b"\x00" * 32)
 
 
 # --- a file that breaks mid-parse is a refusal, never an escaping exception ----------------------

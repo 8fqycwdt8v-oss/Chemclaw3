@@ -175,6 +175,8 @@ this image does not ship". The five process-development bundles (`props`, `therm
 on every model call.
 `chembl` (compounds and aggregated bioactivity from a CC BY-SA 3.0 subset of ChEMBL) ships
 `enabled: false` on the same terms; its egress port and `CHEMCLAW_CHEMBL_TOKEN` slot are in the chart.
+`ocsr` (a picture of one structure read into SMILES, from an image upload) ships `enabled: false`
+the same way, with its egress port, `CHEMCLAW_OCSR_TOKEN` slot and an interactive worker.
 
 ### 6. Write the values file — what the chart refuses to render without
 

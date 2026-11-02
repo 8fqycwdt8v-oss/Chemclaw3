@@ -28,6 +28,7 @@ from mcp import ClientSession
 from mcp.shared.exceptions import McpError
 from mcp.types import InitializeResult
 
+from chemclaw.connectors.attached_image import attached_image_interceptor, model_facing
 from chemclaw.connectors.contract import ContractMismatch, check_contract
 from chemclaw.connectors.manifest import QueuedDispatch
 from chemclaw.connectors.queued import queued_interceptor
@@ -305,14 +306,19 @@ class HeldConnectorSession:
 
 
 def _interceptors(spec: ConnectorSpec) -> list[ToolCallInterceptor] | None:
-    """The adapter's call interceptors for this connector: the queue, where it declares one.
+    """The adapter's call interceptors for this connector, outermost first.
 
-    Uses the adapter's seam, so the bound tool (name, schema, `SERVED_BY` stamp, content conversion)
-    is unchanged and only a queued call's last hop differs.
+    The picture resolver first, where a tool takes an uploaded picture's bytes, so a queued call is
+    deduplicated by the picture and never by a session's file name; then the queue, where the
+    manifest declares one. Uses the adapter's seam, so the bound tool (name, `SERVED_BY` stamp,
+    content conversion) is unchanged and only what reaches the server differs.
     """
-    if spec.queued is None:
-        return None
-    return [queued_interceptor(spec.name, spec.queued, spec.request_timeout)]
+    chain: list[ToolCallInterceptor] = []
+    if (image := attached_image_interceptor(spec.name)) is not None:
+        chain.append(image)
+    if spec.queued is not None:
+        chain.append(queued_interceptor(spec.name, spec.queued, spec.request_timeout))
+    return chain or None
 
 
 def _allowed(tools: list[BaseTool], allowed: tuple[str, ...]) -> list[BaseTool]:
@@ -360,11 +366,14 @@ def _stamped(tools: list[BaseTool], *, connector: str, revision: str) -> list[Ba
     handshake's `serverInfo{name, version}`, so nothing extra is requested. `"unknown"` is recorded
     as is (a remote server that cannot name its build); in-process tools carry no stamp. Kept on
     `BaseTool.metadata`, merged with what the adapter set, so it cannot drift from the tool list.
+    Also where a tool taking a picture's bytes is shown to the model by the upload's name
+    (`attached_image.model_facing`), so both the per-turn and the pooled listing carry it.
     """
     served = {"connector": connector, "revision": revision}
     for tool in tools:
         tool.metadata = {**(tool.metadata or {}), SERVED_BY: served}
         _neutralise_advertised_text(connector, tool)
+        model_facing(connector, tool)
     _record_schema_cost(connector, tools)
     return tools
 

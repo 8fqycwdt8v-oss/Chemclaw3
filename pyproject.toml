@@ -252,7 +252,7 @@ dependencies = [
     # Gitea's, in lower case because uv lower-cases the host and git's `insteadOf` match is
     # case-sensitive. It carries no credential; `infra/ci/repo-git-auth.sh` adds one at run time
     # (CI steps, the image build's secret), and a developer's git needs read access to that host.
-    "chemclaw-contracts @ git+http://git-server.internal:3030/robert/Chemclaw3-mcp.git@62c28143ccc9bc15fdaf180ed01b7e869277ff09#subdirectory=packages/chemclaw_contracts",
+    "chemclaw-contracts @ git+http://git-server.internal:3030/robert/Chemclaw3-mcp.git@134b91902743b5c8d48cf97bc41f27a6f4f4bc32#subdirectory=packages/chemclaw_contracts",
     "temporalio[pydantic]>=1.30.0",
     "uvicorn>=0.51.0",
 ]

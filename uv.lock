@@ -628,7 +628,7 @@ requires-dist = [
     { name = "arize-phoenix-client", specifier = ">=3.1" },
     { name = "bofire", extras = ["optimization", "cheminfo"], specifier = ">=0.4.1" },
     { name = "charset-normalizer", specifier = ">=3.4" },
-    { name = "chemclaw-contracts", git = "http://git-server.internal:3030/robert/Chemclaw3-mcp.git?subdirectory=packages%2Fchemclaw_contracts&rev=62c28143ccc9bc15fdaf180ed01b7e869277ff09" },
+    { name = "chemclaw-contracts", git = "http://git-server.internal:3030/robert/Chemclaw3-mcp.git?subdirectory=packages%2Fchemclaw_contracts&rev=134b91902743b5c8d48cf97bc41f27a6f4f4bc32" },
     { name = "deepagents", specifier = ">=0.7.5,<0.8" },
     { name = "drfp", specifier = ">=0.3.7" },
     { name = "fastapi", specifier = ">=0.142" },
@@ -693,7 +693,7 @@ dev = [
 [[package]]
 name = "chemclaw-contracts"
 version = "1.1.0"
-source = { git = "http://git-server.internal:3030/robert/Chemclaw3-mcp.git?subdirectory=packages%2Fchemclaw_contracts&rev=62c28143ccc9bc15fdaf180ed01b7e869277ff09#62c28143ccc9bc15fdaf180ed01b7e869277ff09" }
+source = { git = "http://git-server.internal:3030/robert/Chemclaw3-mcp.git?subdirectory=packages%2Fchemclaw_contracts&rev=134b91902743b5c8d48cf97bc41f27a6f4f4bc32#134b91902743b5c8d48cf97bc41f27a6f4f4bc32" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },

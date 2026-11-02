@@ -292,6 +292,7 @@ def test_chart_declares_only_the_documented_secrets() -> None:
         "CHEMCLAW_CHEMBL_TOKEN",
         "CHEMCLAW_SUITABILITY_TOKEN",
         "CHEMCLAW_PYEXEC_TOKEN",
+        "CHEMCLAW_OCSR_TOKEN",
     }
 
 
