@@ -49,7 +49,7 @@ free and is what lets a validator resolve a tool name and a `SKILL.md` name the 
 judgment about; binding puts every one of that bundle's schemas ahead of the system message on
 **every** model call, which `tests/test_context_floor.py` charges to `PREFIX_BOUND` and
 `core/config/agent.py` turns into both compaction thresholds. The five process-development bundles
-(`props`, `thermalsafety`, `kinetics`, `unitops`, `suitability`), `chembl` and `pyexec` take that shape, the
+(`props`, `thermalsafety`, `kinetics`, `unitops`, `suitability`), `chembl`, `ocsr` and `pyexec` take that shape, the
 flag being in the fleet's manifest. An explicit
 enable-list is deliberately **not** filtered by the flag: it says what silence means, not what a
 deployment may ask for, and a bundle no configuration could reach would be a control whose
@@ -95,6 +95,7 @@ chart↔entrypoint correspondence in both directions, which is what would have c
 | `jobs.py` | one generated agent tool per declared job |
 | `queues.py` | the one spelling of a bundle's `connector-<name>` queue |
 | `queued.py`, `queued_workflow.py`, `queued_call.py`, `interactive_worker.py` | the interactive queue above |
+| `attached_image.py` | lets the model name an uploaded picture where a fleet tool takes its bytes: the bound schema shows the name, and an interceptor outside the queue puts the bytes in — [D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader](../../../docs/decisions/D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader.md) |
 | `identity.py`, `caller.py` | the connector's own credential, and the advisory caller identity a tool can read |
 | `server.py`, `server_entry.py` | wrap a `FastMCP` capability as the FastAPI app a bundle serves, and run one as a process |
 | `worker.py` | run one bundle's own Temporal worker |

@@ -2,6 +2,8 @@
 
 **Status:** accepted · **Date:** 2026-10-04
 
+**Superseded-by:** [D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader](D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader.md) (in part)
+
 ## Context
 
 A chemist's uploaded file (`POST /sessions/{id}/attachments`) was parsed and kept in

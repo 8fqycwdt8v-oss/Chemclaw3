@@ -28,6 +28,7 @@ from chemclaw.agent.attachments import (
     AttachmentStore,
     InMemoryAttachmentStore,
     PostgresAttachmentStore,
+    attached_image,
     default_attachment_store,
     list_attachments,
     read_attachment,
@@ -40,6 +41,7 @@ from chemclaw.core import db
 from chemclaw.core.config import settings
 from chemclaw.core.session_context import set_current_session_id
 from chemclaw.durable.retention import prune_expired_rows
+from tests.document_fixtures import _image_bytes
 from tests.pg import migrated_db_or_skip
 from tests.test_service import _no_connectors
 
@@ -449,3 +451,176 @@ async def test_the_retention_sweep_ages_out_uploads_on_the_conversations_window(
     outcome = await prune_expired_rows()
     assert outcome.deleted.get("session_attachments", 0) >= 1
     assert await _uploaders(session) == [("fresh.csv", "ret-uploader")]
+
+
+# --- a picture keeps its bytes, and loses them exactly as the text is lost ---------------------
+#
+# D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader: a PNG or JPEG upload is
+# kept as bytes for the structure reader, and every bound and disposal above takes them too.
+
+
+def _picture(name: str, raw: bytes | None = None) -> Attachment:
+    """One picture upload, through the parse the upload route uses."""
+    return attachments.parse_attachment(name, raw if raw is not None else _image_bytes("PNG"))
+
+
+async def _stored_pictures(session: str) -> list[tuple[str, bool]]:
+    """Every row of a session as `(name, still holds bytes)`, in upload order."""
+    async with db.connection(settings.postgres_dsn) as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT name, image IS NOT NULL FROM session_attachments WHERE session_id = %s "
+                "ORDER BY attachment_id",
+                (session,),
+            )
+            return [(str(row[0]), bool(row[1])) for row in await cur.fetchall()]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_a_picture_keeps_its_bytes_and_a_listing_never_carries_them(backend: str) -> None:
+    """`find` returns the stored bytes whole; `snapshot` returns the description only."""
+    store, session, raw = await _backend(backend), _session(), _image_bytes("JPEG", 80, 60)
+    await store.add(session, _picture("sketch.jpg", raw), uploaded_by="u")
+    await store.add(session, _file("runs.csv"), uploaded_by="u")
+
+    held = await store.snapshot(session, excerpt_chars=settings.note_excerpt_chars)
+    assert [(a.name, a.image) for a in held.items] == [("sketch.jpg", None), ("runs.csv", None)]
+    assert "80 x 60 pixels" in held.items[0].text
+    found = await store.find(session, "sketch.jpg")
+    assert found is not None and found.image == raw and found.content_type == "image/jpeg"
+    document = await store.find(session, "runs.csv")
+    assert document is not None and document.image is None
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_the_count_bound_drops_a_pictures_bytes_with_it(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped picture is a name only: its bytes go with its text, in both stores."""
+    monkeypatch.setattr(settings, "attachment_max_per_session", 1)
+    store, session = await _backend(backend), _session()
+    await store.add(session, _picture("first.png"), uploaded_by="u")
+    await store.add(session, _file("later.csv"), uploaded_by="u")
+
+    assert await store.find(session, "first.png") is None
+    assert (await store.snapshot(session, excerpt_chars=0)).evicted == ["first.png"]
+    if backend == "postgres":
+        assert await _stored_pictures(session) == [("first.png", False), ("later.csv", False)]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_the_byte_bound_counts_a_pictures_bytes(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two pictures that each fit but together do not: the older is dropped, as text would be."""
+    first, second = _image_bytes("JPEG", 64, 48), _image_bytes("JPEG", 48, 64)
+    # Above either picture with its description, below both pictures' bytes alone.
+    monkeypatch.setattr(settings, "attachment_store_max_bytes", len(first) + len(second) - 1)
+    store, session = await _backend(backend), _session()
+    await store.add(session, _picture("a.jpg", first), uploaded_by="u")
+    await store.add(session, _picture("b.jpg", second), uploaded_by="u")
+
+    held = await store.snapshot(session, excerpt_chars=0)
+    assert [a.name for a in held.items] == ["b.jpg"]
+    assert held.evicted == ["a.jpg"]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_a_listing_describes_a_picture_and_reading_one_points_to_the_structure_reader(
+    backend: str, bound_to: Any
+) -> None:
+    """The picture is listed with no excerpt; `read_attachment` refuses it by name."""
+    store, session = await _backend(backend), _session()
+    await store.add(session, _picture("aspirin.png"), uploaded_by="u")
+    bound_to(store, session)
+
+    (entry,) = (await list_attachments()).attachments
+    assert entry.content_type == "image/png"
+    assert entry.image is not None and "64 x 48 pixels" in entry.image
+    assert entry.excerpt == ""
+    with pytest.raises(
+        ValueError, match="structure_from_image with image_attachment='aspirin.png'"
+    ):
+        await read_attachment("aspirin.png")
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_a_tool_gets_a_pictures_bytes_and_never_a_documents(
+    backend: str, bound_to: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`attached_image` is the resolver's read: bytes, or the refusals `read_attachment` gives."""
+    monkeypatch.setattr(settings, "attachment_max_per_session", 2)
+    store, session, raw = await _backend(backend), _session(), _image_bytes("PNG")
+    await store.add(session, _picture("gone.png"), uploaded_by="u")
+    await store.add(session, _picture("kept.png", raw), uploaded_by="u")
+    await store.add(session, _file("runs.csv"), uploaded_by="u")
+    bound_to(store, session)
+
+    assert await attached_image("kept.png") == raw
+    with pytest.raises(ValueError, match="not a picture"):
+        await attached_image("runs.csv")
+    with pytest.raises(ValueError, match="was then dropped"):
+        await attached_image("gone.png")
+    with pytest.raises(ValueError, match="no attachment named 'never.png'"):
+        await attached_image("never.png")
+
+
+async def test_a_pictures_bytes_go_with_a_session_delete_an_erasure_and_the_retention_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The three disposals delete the row, so the bytes go with it; nothing else holds them."""
+    await migrated_db_or_skip()
+    store = PostgresAttachmentStore()
+    leaver = f"oid-img-{uuid4().hex[:6]}"
+    deleted, erased, aged = await _owned(leaver), await _owned("img-other"), await _owned("img-ret")
+    await store.add(deleted, _picture("deleted.png"), uploaded_by=leaver)
+    await store.add(erased, _picture("handed-over.png"), uploaded_by=leaver)
+    await store.add(aged, _picture("old.png"), uploaded_by="img-ret")
+    await store.add(aged, _picture("fresh.png"), uploaded_by="img-ret")
+
+    await SessionOwnerStore().delete_session(deleted)
+    assert await _stored_pictures(deleted) == []
+    await erase_actor(leaver, apply=True)
+    assert await _stored_pictures(erased) == []
+
+    for name in (
+        "retention_session_events_days",
+        "retention_tool_results_days",
+        "retention_result_publications_days",
+        "retention_checkpoints_days",
+        "retention_session_exhibits_days",
+    ):
+        monkeypatch.setattr(settings, name, 0)
+    monkeypatch.setattr(settings, "retention_session_messages_days", 30)
+    async with db.connection(settings.postgres_dsn) as conn:
+        await conn.execute(
+            "UPDATE session_attachments SET created_at = now() - interval '40 days' "
+            "WHERE session_id = %s AND name = 'old.png'",
+            (aged,),
+        )
+        await conn.commit()
+    await prune_expired_rows()
+    assert await _stored_pictures(aged) == [("fresh.png", True)]
+
+
+def test_a_picture_upload_is_kept_and_summarized_without_an_excerpt(durable_app: Any) -> None:
+    """Through the front door: a PNG is accepted as a picture, a `.png` that is not one is a 422."""
+    session = str(_as(durable_app, _ANA).post("/sessions").json()["session_id"])
+    raw = _image_bytes("PNG")
+    client = _as(durable_app, _ANA)
+    answer = client.post(
+        f"/sessions/{session}/attachments", files={"file": ("ring.png", raw, "image/png")}
+    )
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["content_type"] == "image/png"
+    assert body["excerpt"] == ""
+    assert "64 x 48 pixels" in body["image"]
+    assert asyncio.run(_stored_pictures(session)) == [("ring.png", True)]
+
+    fake = client.post(
+        f"/sessions/{session}/attachments",
+        files={"file": ("fake.png", b"temp,yield\n80,0.91\n", "image/png")},
+    )
+    assert fake.status_code == 422, fake.text
+    assert "bytes are neither" in fake.json()["detail"]
