@@ -17,6 +17,7 @@ from chemclaw.agent.attachments import (
     AttachmentUnavailable,
     default_attachment_store,
     parse_attachment_off_loop,
+    summarize,
 )
 from chemclaw.agent.profiles import DEFAULT_PROFILE, get_profile, registered_profile_names
 from chemclaw.agent.session import TurnSession
@@ -308,7 +309,8 @@ async def upload_attachment(
     """Attach a working file to a conversation.
 
     Stored in `session_attachments` when sessions are durable, so any replica can serve it;
-    `principal` is recorded so an erasure reaches it. Working material, not knowledge. Unsupported
+    `principal` is recorded so an erasure reaches it. Working material, not knowledge. A PNG or
+    JPEG (by its bytes) is kept as a picture and summarized without an excerpt. Unsupported
     formats are a 422 naming what is supported; oversize bodies a 413 from `BodySizeLimit`. Parsing
     runs in a bounded worker thread (`parse_attachment_off_loop`), since a hostile file can hold a
     CPU for seconds; past the cap an upload gets a retryable 503.
@@ -324,12 +326,7 @@ async def upload_attachment(
         # 503, not 422: the file is fine and the client should retry.
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     await default_attachment_store().add(session_id, attachment, uploaded_by=principal.oid)
-    return AttachmentSummary(
-        name=attachment.name,
-        content_type=attachment.content_type,
-        rows=attachment.rows,
-        excerpt=attachment.text[: settings.note_excerpt_chars],
-    )
+    return summarize(attachment, attachment.text[: settings.note_excerpt_chars])
 
 
 async def profiles(

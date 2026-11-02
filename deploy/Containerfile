@@ -148,9 +148,18 @@ RUN sh ./build-netguard-preload.sh \
 # contradicts the artifact" was the search being narrower than the scan, which is a different
 # problem and a fixable one.
 # `chemclaw-contracts` is a git dependency (`Chemclaw3-mcp`'s `packages/chemclaw_contracts`, pinned
-# by commit in `uv.lock`): this is the one step that needs `git` (installed above) and `github.com`.
-# Nothing at run time does; the manifests are read from site-packages.
-RUN uv sync --frozen --no-dev \
+# by commit in `uv.lock`): this is the one step that needs `git` (installed above) and the git
+# server that hosts it, a private Gitea (`http://git-server.internal:3030`, lower case because uv lower-
+# cases the host). Nothing at run time does; the manifests are read from site-packages.
+#
+# The credential is a BuildKit **secret**, not an argument: `--secret id=repo_gitconfig,src=<file>`,
+# a git config file that rewrites that URL to a reachable address with a read-only token
+# (`infra/ci/repo-git-auth.sh gitconfig <file>` writes it). It is mounted for this one command at
+# `/run/repo-gitconfig` and `GIT_CONFIG_GLOBAL` points git at it for this command only, so the token
+# is in no layer, no `docker history` and no environment of the finished image. The mount is
+# optional: without it git reads no config, and a build that can reach the URL anonymously still works.
+RUN --mount=type=secret,id=repo_gitconfig,target=/run/repo-gitconfig,required=false \
+    GIT_CONFIG_GLOBAL=/run/repo-gitconfig uv sync --frozen --no-dev \
     && uv cache clean \
     # **Bake the BPE merge table, because the alternative is a request-time fetch.**
     # `agent/context_budget.py` counts the request prefix exactly where an encoding resolves, and
