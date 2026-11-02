@@ -132,6 +132,10 @@ class MemorySettings(BaseSettings):
     # (readable from every replica, on the conversation's retention) where sessions are durable,
     # otherwise in pod memory.
     attachment_max_bytes: int = Field(default=2_000_000, gt=0)
+    # A PNG or JPEG upload is kept as bytes for the structure reader and travels base64-encoded
+    # (4/3 larger) in one tool call: 360,000 bytes encode to 480,000 characters, which leaves room
+    # for the call's JSON under Temporal's 512 KB payload warning and the fleet's 1 MB request cap.
+    attachment_max_image_bytes: int = Field(default=360_000, gt=0)
     attachment_max_per_session: int = Field(default=10, ge=1)
     # Per-session attachment byte bound in both stores (oldest uploads dropped,
     # `agent/attachments._uploads_to_drop`). The in-memory store also uses it as the cross-session
