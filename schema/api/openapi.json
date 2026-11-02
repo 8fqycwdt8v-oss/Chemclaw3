@@ -267,7 +267,7 @@
         "type": "object"
       },
       "AttachmentSummary": {
-        "description": "What the agent sees when it lists a session's attachments.",
+        "description": "What the agent sees when it lists a session's attachments.\n\nA picture has no excerpt: `image` describes it instead (format, pixels, bytes), and is `None`\nfor a document.",
         "properties": {
           "content_type": {
             "title": "Content Type",
@@ -277,6 +277,17 @@
             "default": "",
             "title": "Excerpt",
             "type": "string"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
           },
           "name": {
             "title": "Name",
@@ -6800,7 +6811,7 @@
     },
     "/sessions/{session_id}/attachments": {
       "post": {
-        "description": "Attach a working file to a conversation.\n\nStored in `session_attachments` when sessions are durable, so any replica can serve it;\n`principal` is recorded so an erasure reaches it. Working material, not knowledge. Unsupported\nformats are a 422 naming what is supported; oversize bodies a 413 from `BodySizeLimit`. Parsing\nruns in a bounded worker thread (`parse_attachment_off_loop`), since a hostile file can hold a\nCPU for seconds; past the cap an upload gets a retryable 503.",
+        "description": "Attach a working file to a conversation.\n\nStored in `session_attachments` when sessions are durable, so any replica can serve it;\n`principal` is recorded so an erasure reaches it. Working material, not knowledge. A PNG or\nJPEG (by its bytes) is kept as a picture and summarized without an excerpt. Unsupported\nformats are a 422 naming what is supported; oversize bodies a 413 from `BodySizeLimit`. Parsing\nruns in a bounded worker thread (`parse_attachment_off_loop`), since a hostile file can hold a\nCPU for seconds; past the cap an upload gets a retryable 503.",
         "operationId": "upload_attachment_sessions__session_id__attachments_post",
         "parameters": [
           {
