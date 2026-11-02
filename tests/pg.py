@@ -59,21 +59,34 @@ def worker_database(dsn: str, worker: str) -> str:
 #: Extensions `infra/sql` creates (`CREATE EXTENSION IF NOT EXISTS ...`); see `ensure_database`.
 _MIGRATION_EXTENSIONS = ("vector", "pg_trgm")
 
+#: How often a worker retries copying the template while another session is connected to it.
+_TEMPLATE_ATTEMPTS = 60
+
 
 async def ensure_database(base_dsn: str, database: str) -> None:
-    """Create `database` on the server `base_dsn` reaches, if it does not exist yet.
+    """Create `database` as a copy of the configured (migrated) one, if it does not exist yet.
 
     One database per xdist worker keeps everything a test creates by a fixed name (a schema, a
-    table in `public`, an extension) out of every other worker's way; roles stay server-wide.
+    table in `public`, an extension) out of every other worker's way; roles stay server-wide. A
+    copy (`TEMPLATE`), because `make db-migrate` leaves functions, extensions and tables in the
+    configured database's `public` that tests rely on (`chemclaw_apply_tenancy`, pgvector's
+    operator classes). Postgres refuses the copy while anything else is connected to the template,
+    so it is retried from the maintenance database; an empty database with the extensions in
+    `public` is the fallback.
     """
-    async with await psycopg.AsyncConnection.connect(base_dsn, autocommit=True) as conn:
+    template = urlsplit(base_dsn).path.lstrip("/") or "postgres"
+    maintenance = database_dsn(base_dsn, "postgres")
+    async with await psycopg.AsyncConnection.connect(maintenance, autocommit=True) as conn:
         cursor = await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,))
-        if await cursor.fetchone() is None:
-            await conn.execute(f'CREATE DATABASE "{database}"')
-    # The extensions the migrations use go into `public` first, as `make db-migrate` leaves them in
-    # the configured database. Otherwise the first migration creates them in the per-process schema
-    # at the head of its search_path, and a test that runs in a schema of its own cannot see their
-    # operator classes (`bit_jaccard_ops` for hnsw).
+        if await cursor.fetchone() is not None:
+            return
+        for attempt in range(_TEMPLATE_ATTEMPTS):
+            try:
+                await conn.execute(f'CREATE DATABASE "{database}" TEMPLATE "{template}"')
+                return
+            except psycopg.errors.ObjectInUse:
+                await asyncio.sleep(0.2 + random.random() * min(2.0, 0.2 * (attempt + 1)))
+        await conn.execute(f'CREATE DATABASE "{database}"')
     async with await psycopg.AsyncConnection.connect(
         database_dsn(base_dsn, database), autocommit=True
     ) as conn:
