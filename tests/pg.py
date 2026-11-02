@@ -56,6 +56,10 @@ def worker_database(dsn: str, worker: str) -> str:
     return f"{configured}_{worker}"[:63]
 
 
+#: Extensions `infra/sql` creates (`CREATE EXTENSION IF NOT EXISTS ...`); see `ensure_database`.
+_MIGRATION_EXTENSIONS = ("vector", "pg_trgm")
+
+
 async def ensure_database(base_dsn: str, database: str) -> None:
     """Create `database` on the server `base_dsn` reaches, if it does not exist yet.
 
@@ -66,6 +70,15 @@ async def ensure_database(base_dsn: str, database: str) -> None:
         cursor = await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,))
         if await cursor.fetchone() is None:
             await conn.execute(f'CREATE DATABASE "{database}"')
+    # The extensions the migrations use go into `public` first, as `make db-migrate` leaves them in
+    # the configured database. Otherwise the first migration creates them in the per-process schema
+    # at the head of its search_path, and a test that runs in a schema of its own cannot see their
+    # operator classes (`bit_jaccard_ops` for hnsw).
+    async with await psycopg.AsyncConnection.connect(
+        database_dsn(base_dsn, database), autocommit=True
+    ) as conn:
+        for extension in _MIGRATION_EXTENSIONS:
+            await conn.execute(f"CREATE EXTENSION IF NOT EXISTS {extension} SCHEMA public")
 
 
 async def create_test_schema(base_dsn: str, schema: str = TEST_SCHEMA) -> None:
