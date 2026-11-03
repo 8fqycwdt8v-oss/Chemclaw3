@@ -138,7 +138,9 @@ def _worst_loop_stall(coro_factory: Any) -> tuple[float, list[int]]:
 # How long the stand-in corpus read blocks for. Long enough that an inline call is unmistakable
 # against scheduler noise, short enough to keep the test fast; the assertions below are stated as
 # fractions of it rather than as absolute milliseconds.
-_BLOCK_SECONDS = 0.3
+# One second: work held off the loop stalls it a few ms, work on it the full second; 0.3 s left
+# a busy runner's scheduling noise (186 ms against a 150 ms bar, run 606) too close to the line.
+_BLOCK_SECONDS = 1.0
 
 
 def test_the_digest_reads_and_matches_the_corpus_off_the_event_loop(

@@ -990,7 +990,9 @@ def test_the_delete_batch_size_is_the_setting_and_is_read_on_every_call() -> Non
             await conn.commit()
         monkeypatch = pytest.MonkeyPatch()
         monkeypatch.setattr(settings, "retention_delete_batch_rows", batch_size)
-        monkeypatch.setattr(settings, "retention_timeout_seconds", 0.001)
+        # A nanosecond, not a millisecond: the first batch always runs, and on a fast host it took
+        # under 1 ms, so a 1 ms budget allowed a second batch (run 604).
+        monkeypatch.setattr(settings, "retention_timeout_seconds", 1e-9)
         try:
             async with db.connection(settings.postgres_dsn) as conn:
                 deleted, _more = await retention._prune_by_age(
