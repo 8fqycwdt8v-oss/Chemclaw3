@@ -26,8 +26,9 @@ from chemclaw.agent.authz import (
     knowledge_read_tools,
     side_effecting_tools,
 )
-from chemclaw.agent.checkpointer import checkpointer
+from chemclaw.agent.checkpointer import graph_checkpointer
 from chemclaw.agent.chemclaw_agent import connector_specs
+from chemclaw.agent.compaction import system_note
 from chemclaw.agent.context_budget import current_context
 from chemclaw.agent.exhibit_notes import exhibit_turn_note, mark_told
 from chemclaw.agent.framing import frame_untrusted
@@ -70,6 +71,7 @@ from chemclaw.api.events import (
     ErrorEvent,
     Event,
     JobStartedEvent,
+    QuestionEvent,
     TokenEvent,
     ToolCallEvent,
     ToolFailedEvent,
@@ -351,7 +353,7 @@ async def run_turn(
                 # awaited first, on the loop. The declaration read takes no actor: it uses
                 # `get_current_actor()` as the mount does, which is why it sits inside
                 # `_turn_ambient`.
-                checkpointer = await _turn_checkpointer()
+                checkpointer = await graph_checkpointer()
                 store = await turn_store()
                 stored_skills = await stored_skill_declarations(store)
                 graph = await asyncio.to_thread(
@@ -768,6 +770,9 @@ class _TurnLedger:
     tool_calls: int = 0
     tool_failures: int = 0
     tool_refusals: int = 0
+    # The turn ended by asking the chemist a question (`ask_clarifying_question`): the question is
+    # its ending, so it is neither a silent turn nor a failure.
+    asked_question: bool = False
     jobs_started: int = 0
     # The knowledge dimensions of a turn: whether it consulted the record, whether the answer cited
     # it, and whether anything was written back. Not derivable afterwards, so counted in
@@ -829,6 +834,8 @@ class _TurnLedger:
                 self.capture_calls = max(self.capture_calls - 1, 0)
         elif isinstance(event, JobStartedEvent):
             self.jobs_started += 1
+        elif isinstance(event, QuestionEvent):
+            self.asked_question = True
         elif isinstance(event, AnswerEvent):
             # Taken off the event so every count lives in this method, whichever path emitted the
             # answer.
@@ -1020,7 +1027,7 @@ async def _resume_on_job_results(
     async for event in _stream_into(
         graph_events(
             graph,
-            _job_results_message(results),
+            system_note(_job_results_message(results)),
             config=config,
             trace=trace,
             on_signal=ledger.note_signal_without_job_chaining,
@@ -1056,7 +1063,7 @@ async def _revise_answer(
     async for event in _stream_into(
         graph_events(
             graph,
-            _revision_message(claims),
+            system_note(_revision_message(claims)),
             config=config,
             trace=trace,
             # No job chaining, for the reason the resume gives.
@@ -1337,8 +1344,9 @@ def _spend_cap_event(session: TurnSession, ledger: _TurnLedger) -> ErrorEvent | 
 
     Separate from the loop cap because the remedy differs: a spend-capped turn may have had a small
     plan drowned in tool output, so the next step may be a narrower corpus or a higher
-    `agent_max_turn_billed_tokens`. The message carries the spend and the budget so the chemist can
-    judge which was wrong. Not retryable unchanged.
+    `agent_max_turn_billed_tokens`. The message carries the spend (the one tool-less wrap-up call
+    the guard grants included) and the budget so the chemist can judge which was wrong. Not
+    retryable unchanged.
     """
     # Already announced by an earlier ask.
     if ledger.spend_capped or not spend_hit_cap():
@@ -1376,6 +1384,10 @@ def _empty_answer_event(
     applies: read the failure, approve the plan, or ask a narrower question.
     """
     if ledger.answer_text.strip():
+        return None
+    if ledger.asked_question:
+        # The `question` event is this turn's ending, written for the chemist to answer. Reporting
+        # it as "ended without producing an answer ... a failure" told them the opposite.
         return None
     if ledger.loop_capped or ledger.spend_capped:
         # A capped turn is not a silent one: the cap has its own event, counter and outcome, and
@@ -1589,6 +1601,10 @@ def _settle_outcome(ledger: _TurnLedger) -> str:
     # cancellation arrives while suspended in that yield.
     if ledger.answered:
         return "answered"
+    # A turn that ended on a question to the chemist did what it was for; it has no `AnswerEvent`
+    # because the question is its ending.
+    if ledger.asked_question and not ledger.cancelled:
+        return "answered"
     # The same absence, told apart by whether the turn was cut short (`abandoned`) or ran to its own
     # end and said nothing (`empty_answer`).
     return "abandoned" if ledger.cancelled else "empty_answer"
@@ -1763,20 +1779,6 @@ def _book_turn_spend(
         if value:
             METRICS.increment(name, float(value), spend_labels)
     return writes
-
-
-async def _turn_checkpointer() -> Any:
-    """The graph engine's checkpointer, or `None` where this deployment stores nothing durably.
-
-    Gated on the same `session_store` setting `history_provider` reads, so both agree on durability,
-    and an in-memory deployment never needs Postgres.
-
-    Returns:
-        A ready `AsyncPostgresSaver`, or `None` to keep turn state in the invocation.
-    """
-    if settings.session_store != "postgres":
-        return None
-    return await checkpointer()
 
 
 async def turn_store() -> Any:

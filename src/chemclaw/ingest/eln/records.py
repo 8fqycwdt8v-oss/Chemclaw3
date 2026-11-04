@@ -164,12 +164,12 @@ _SELECT_RETRACTED = (
     "WHERE reaction_id = ANY(%s) AND retracted_at IS NOT NULL"
 )
 
-# Which of a page of candidate ids no structure search may serve: withdrawn, or citation-only
-# (`110`). A citation-only row has a fingerprint only if amended from structured, and the app role
-# cannot delete that stale fingerprint row.
-_SELECT_WITHHELD = (
+# Which of a page of candidate ids a structure search may serve: held, structured and current. A
+# citation-only row has a fingerprint only if amended from structured, and the app role cannot
+# delete that stale fingerprint row; an id with no row is not served either.
+_SELECT_SERVABLE = (
     "SELECT ingest_source, reaction_id FROM reaction_records "
-    "WHERE reaction_id = ANY(%s) AND (retracted_at IS NOT NULL OR tier <> 'structured')"
+    "WHERE reaction_id = ANY(%s) AND retracted_at IS NULL AND tier = 'structured'"
 )
 
 _SELECT_BODIES = (
@@ -355,19 +355,18 @@ class ReactionRecordStore(Protocol):
     async def retracted(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         """Which of `refs` — `(ingest_source, reaction_id)` — the source has reported withdrawn.
 
-        Separate from `eligible`, which drops hits with no stored record; an unfiltered sweep must
-        keep those, so it asks only for the positive set of withdrawals. Per source, since
+        The positive set of withdrawals only, which is what the ELN sync asks. Per source, since
         `reaction_fingerprints` keys by source and one site's withdrawal must not drop another's
         run. An empty source matches any.
         """
         ...
 
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` no structure search may serve: withdrawn, or citation-only.
+    async def servable(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Which of `refs` a cited structure hit may stand on: held, structured and not withdrawn.
 
-        `retracted` plus one clause, covering an entry amended from structured to citation-only
-        whose old fingerprint row cannot be deleted. `retracted` stays separate because the sync
-        asks only about withdrawal. An empty source matches any.
+        A ref with no record is not servable, nor a withdrawn or citation-only one: a citation of it
+        would name a `reaction-` id `expand_note` refuses or a run no structure search may serve.
+        An empty source matches any.
         """
         ...
 
@@ -443,14 +442,14 @@ class InMemoryReactionRecordStore:
         }
         return _pair_off(refs, withdrawn)
 
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` are withdrawn or citation-only; an empty source matches any."""
-        withheld = {
+    async def servable(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Which of `refs` are held, structured and current; an empty source matches any."""
+        servable = {
             key
             for key, record in self._records.items()
-            if record.retracted_at is not None or record.tier is not RecordTier.STRUCTURED
+            if record.retracted_at is None and record.tier is RecordTier.STRUCTURED
         }
-        return _pair_off(refs, withheld)
+        return _pair_off(refs, servable)
 
     async def citation_only(self, query: str | None = None) -> CitationOnlyRecords:
         """The non-withdrawn citation-only records, and which list a spelling of `query`."""
@@ -602,17 +601,13 @@ class PostgresReactionRecordStore:
                 rows = await cur.fetchall()
         return _pair_off(refs, {(row[0], row[1]) for row in rows})
 
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` are withdrawn or citation-only; an empty source matches any.
-
-        One statement over the page, paired off in Python as in `retracted`; both conditions are
-        rare.
-        """
+    async def servable(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Which of `refs` are held, structured and current; an empty source matches any."""
         if not refs:
             return set()
         async with self._connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(_SELECT_WITHHELD, ([reaction_id for _, reaction_id in refs],))
+                await cur.execute(_SELECT_SERVABLE, ([reaction_id for _, reaction_id in refs],))
                 rows = await cur.fetchall()
         return _pair_off(refs, {(row[0], row[1]) for row in rows})
 

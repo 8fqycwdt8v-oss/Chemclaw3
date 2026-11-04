@@ -11,6 +11,7 @@ import logging
 import os
 import socket
 from collections.abc import Generator, Iterator
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -23,11 +24,21 @@ from chemclaw.agent.authz import knowledge_read_tools as _knowledge_read_tools
 from chemclaw.agent.authz import side_effecting_tools as _side_effecting_tools
 from chemclaw.connectors.contract import forget_contract_findings as _forget_contract_findings
 from chemclaw.connectors.reachability import forget_reachability as _forget_reachability
+from chemclaw.core import heap
+from chemclaw.core.access_policy import active_policy
 from chemclaw.core.config import settings
+from chemclaw.core.deployment import forget_deployment_status as _forget_deployment_status
 from chemclaw.ingest.eln.warehouse.connect import forget_open_warehouses as _forget_warehouses
 from chemclaw.kg.record import NoteWrite, WriteOutcome
 from chemclaw.retrieval.vectors.registry import forget_vector_store as _forget_vector_store
-from tests.pg import create_test_schema, drop_test_schema, schema_dsn
+from tests.pg import (
+    create_test_schema,
+    database_dsn,
+    drop_test_schema,
+    ensure_database,
+    schema_dsn,
+    worker_database,
+)
 
 # `pytester` runs a throwaway pytest session inside a tmp dir, which is the only way to observe
 # what a hook in *this* file does to a collected item's markers. Enabled here because pytest only
@@ -120,15 +131,27 @@ def isolated_postgres_schema() -> Iterator[None]:
     per test.
     """
     base_dsn = settings.postgres_dsn
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    patch = pytest.MonkeyPatch()
     try:
+        if worker:
+            # A database per xdist worker, so names a test fixes (a schema, a `public` table) are
+            # its worker's alone; the per-process schema below still isolates within it.
+            database = worker_database(base_dsn, worker)
+            asyncio.run(ensure_database(base_dsn, database))
+            for name in _ISOLATED_DSN_SETTINGS:
+                configured = str(getattr(settings, name))
+                if configured:
+                    patch.setattr(settings, name, database_dsn(configured, database))
+            base_dsn = settings.postgres_dsn
         asyncio.run(create_test_schema(base_dsn))
     except (psycopg.Error, ConnectionError):  # pragma: no cover - env-dependent
+        patch.undo()
         yield  # no reachable database; the Postgres tests skip themselves
         return
 
-    patch = pytest.MonkeyPatch()
     redirect_dsns_to_test_schema(patch)
-    if os.environ.get("PYTEST_XDIST_WORKER"):
+    if worker:
         # Every xdist worker draws its own pools against one server; a small pool per worker keeps
         # `-n 4` well inside a stock `max_connections` of 100.
         patch.setattr(settings, "pg_pool_max_size", min(settings.pg_pool_max_size, _XDIST_POOL))
@@ -151,23 +174,28 @@ def _fresh_derived_tool_sets() -> Iterator[None]:
     """
     _side_effecting_tools.cache_clear()
     _knowledge_read_tools.cache_clear()
+    active_policy.cache_clear()
     yield
     _side_effecting_tools.cache_clear()
     _knowledge_read_tools.cache_clear()
+    active_policy.cache_clear()
 
 
 @pytest.fixture(autouse=True)
 def _fresh_connector_reachability() -> Iterator[None]:
-    """Forget the per-process connector reachability and contract findings around every test.
+    """Forget the per-process connector reachability, contract findings and deployment verdict.
 
-    Otherwise one test's unreachable connector would stop the next test from dialling it, and one
-    test's logged finding would silence the next test's, order-dependently.
+    Otherwise one test's unreachable connector would stop the next test from dialling it, one
+    test's logged finding would silence the next test's, and a deployment-guard test's recorded
+    problem would make a later `/readyz` answer "deployment refused", order-dependently.
     """
     _forget_reachability()
     _forget_contract_findings()
+    _forget_deployment_status()
     yield
     _forget_reachability()
     _forget_contract_findings()
+    _forget_deployment_status()
 
 
 @pytest.fixture(autouse=True)
@@ -196,6 +224,9 @@ def loopback_dev_posture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "service_host", "127.0.0.1")
     monkeypatch.setattr(settings, "llm_allow_loopback_gateway", True)
     monkeypatch.setattr(settings, "worker_allow_unauthenticated", True)
+    # A freeze is process-wide and permanent: a lifespan run in one test would move every later
+    # test's survivors out of the collector's reach. `tests/test_heap.py` puts the real one back.
+    monkeypatch.setattr(heap, "freeze_startup_heap", lambda component: None)
 
 
 def timeout_scale() -> float:
@@ -250,6 +281,79 @@ def _apply_timeout_scale(config: pytest.Config, items: list[pytest.Item]) -> Non
 _ENV_STARTERS = ("start_env_or_skip", "start_local_env_or_skip")
 
 
+#: Files whose tests start whole extra Python processes (a "pod" per replica) or build hundreds of
+#: megabytes in memory. Under xdist they run on one worker at a time (`--dist loadgroup` in the
+#: Makefile): several at once outgrew the 8 GB CI VM and the kernel killed workers mid-test.
+_MEMORY_HEAVY_FILES = frozenset(
+    {
+        "test_turn_survives_pod.py",
+        "test_subagents.py",
+        "test_calc_single_flight.py",
+        "test_calc_single_flight_edges.py",
+        "test_parse_isolation.py",
+    }
+)
+
+
+#: Files that change state the whole Postgres server shares across xdist workers: roles and grants,
+#: databases, a fixed schema name, or server-wide activity counts
+#: (D-2026-10-08-the-test-gate-runs-in-parallel: such tests run in one group).
+_SERVER_GLOBAL_FILES = frozenset(
+    {
+        "test_publish_end_to_end.py",
+        "test_publish_sink_bounds.py",
+        "test_checkpointer_concurrency.py",
+        "test_runtime_ddl_privilege.py",
+        "test_database_privileges.py",
+        "test_service.py",
+        "test_retention.py",
+        "test_tenancy_restore_drill.py",
+        "test_db_pool.py",
+        "test_orphaned_waits.py",
+    }
+)
+
+
+def _serialize_memory_heavy_files(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Put the memory-heavy and the server-global files in their xdist groups, when xdist is loaded.
+
+    Added here rather than as a marker in the files, because without pytest-xdist installed the
+    `xdist_group` marker is unknown and `--strict-markers` would refuse the suite.
+    """
+    if not config.pluginmanager.hasplugin("xdist"):
+        return
+    for item in items:
+        if item.path.name in _MEMORY_HEAVY_FILES:
+            item.add_marker(pytest.mark.xdist_group("memory-heavy"))
+        elif item.path.name in _SERVER_GLOBAL_FILES:
+            item.add_marker(pytest.mark.xdist_group("server-global"))
+
+
+def _deselect_pr_tier_skips(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """With `CHEMCLAW_PR_TIER=1`, drop the tests `tests/pr_tier_skips.txt` names.
+
+    They are slow and add no coverage beyond other tests, so the full pull-request tier leaves them
+    to the run on every merge to `main`. Off by default, so `make test`, `make cov` and `main` run
+    all of them; a narrowed pull-request run does not set it either, because there a test is
+    selected on purpose.
+    """
+    if os.environ.get("CHEMCLAW_PR_TIER") != "1":
+        return
+    listed = {
+        line.strip()
+        for line in (Path(__file__).parent / "pr_tier_skips.txt").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    kept = [item for item in items if item.nodeid not in listed]
+    dropped = [item for item in items if item.nodeid in listed]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
+
+
+# tryfirst: pytest-xdist turns `xdist_group` markers into groups in its own hook of this name,
+# so the groups added below must exist before it runs or `--dist loadgroup` never sees them.
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Give Temporal-backed tests a `thread`-method timeout, because `signal` cannot reach them.
 
@@ -259,6 +363,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     `tests/temporal_env.py`, so a new Temporal test is covered automatically. `PYTEST_TIMEOUT_SCALE`
     is applied afterwards and carries `method="thread"` forward.
     """
+    _deselect_pr_tier_skips(config, items)
+    _serialize_memory_heavy_files(config, items)
     for item in items:
         module = getattr(item, "module", None)
         if module is not None and any(hasattr(module, name) for name in _ENV_STARTERS):

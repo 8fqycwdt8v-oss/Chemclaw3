@@ -1,8 +1,8 @@
 """The weekly mutation job's self-checks, driven rather than read.
 
-- The failure notification: `gh issue create --label` fails on a label that does not exist, while
-  `gh issue list --label` answers empty, so the step runs against a `gh` stand-in that behaves
-  the same way.
+- The failure notification: files its issue through the Gitea REST API, where an issue created
+  with a label that does not exist is rejected while a label search over it answers empty, so the
+  step's script runs against a Gitea stand-in that behaves the same way.
 - The kill rate's population: mutmut silently yields nothing for a `source_paths` entry that is
   neither file nor directory, so a moved module can raise the rate; the gate step runs against a
   synthetic `mutants/` tree with one module's results missing.
@@ -13,12 +13,15 @@
 
 import json
 import os
-import stat
 import subprocess
 import sys
+import threading
 import tomllib
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 import yaml
@@ -44,106 +47,161 @@ def _heredoc(script: str) -> str:
     return body.rsplit("PY", 1)[0]
 
 
-# The `gh` CI actually has: `issue list --label` on a missing label is an empty search result, while
-# `issue create --label` on one fails before any issue is made (gh resolves the label to a node id
-# first).
-_FAKE_GH = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
+class _FakeGitea(BaseHTTPRequestHandler):
+    """The slice of Gitea's REST API the notification script uses, with Gitea's real quirks.
 
-state = Path(os.environ["FAKE_GH_STATE"])
-data = json.loads(state.read_text())
-argv = sys.argv[1:]
+    A label search over an unknown label answers empty with 200, while an issue created with an
+    unknown label id is rejected; both are what made the old `gh`-based step silently file nothing.
+    """
 
+    state: dict[str, Any] = {}
 
-def save() -> None:
-    state.write_text(json.dumps(data))
+    def log_message(self, *args: Any) -> None:
+        return
 
+    def _send(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
-def option(name):
-    return argv[argv.index(name) + 1] if name in argv else None
+    def _authorised(self) -> bool:
+        ok = self.headers.get("Authorization") == "token not-a-real-token"
+        if not ok:
+            self._send(401, {"message": "bad token"})
+        return ok
 
+    def do_GET(self) -> None:
+        if not self._authorised():
+            return
+        state = type(self).state
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        if url.path.endswith("/labels"):
+            self._send(200, state["labels"])
+        elif url.path.endswith("/issues"):
+            names = {label["name"] for label in state["labels"]}
+            wanted = query.get("labels", [""])[0]
+            self._send(
+                200,
+                [issue for issue in state["issues"] if wanted in names] if wanted else [],
+            )
+        else:
+            self._send(404, {"message": f"unexpected GET {url.path}"})
 
-if argv[:2] == ["label", "create"]:
-    name = argv[2]
-    if name in data["labels"] and "--force" not in argv:
-        sys.exit(f"label already exists: {name}")
-    if name not in data["labels"]:
-        data["labels"].append(name)
-    save()
-    sys.exit(0)
-
-if argv[:2] == ["issue", "list"]:
-    # Search semantics: an unknown label matches nothing and is not an error.
-    label = option("--label")
-    print("\\n".join(str(n) for n in data["issues"] if label in data["labels"]))
-    sys.exit(0)
-
-if argv[:2] == ["issue", "create"]:
-    label = option("--label")
-    if label is not None and label not in data["labels"]:
-        sys.exit(f"could not add label: '{label}' not found")
-    data["issues"].append(len(data["issues"]) + 1)
-    save()
-    sys.exit(0)
-
-if argv[:2] == ["issue", "comment"]:
-    data["comments"].append(argv[2])
-    save()
-    sys.exit(0)
-
-sys.exit(f"fake gh does not implement {argv!r}")
-"""
+    def do_POST(self) -> None:
+        if not self._authorised():
+            return
+        state = type(self).state
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        path = urlparse(self.path).path
+        if path.endswith("/labels"):
+            label = {"id": len(state["labels"]) + 100, "name": body["name"]}
+            state["labels"].append(label)
+            self._send(201, label)
+        elif path.endswith("/issues"):
+            ids = {label["id"] for label in state["labels"]}
+            if not set(body.get("labels", [])) <= ids:
+                self._send(422, {"message": "label does not exist"})
+                return
+            issue = {"number": len(state["issues"]) + 1, "title": body["title"]}
+            state["issues"].append(issue)
+            self._send(201, issue)
+        elif path.endswith("/comments"):
+            state["comments"].append(path.split("/")[-2])
+            self._send(201, {"id": len(state["comments"])})
+        else:
+            self._send(404, {"message": f"unexpected POST {path}"})
 
 
 @pytest.fixture
-def fake_gh(tmp_path: Path) -> Path:
-    """A `gh` on `PATH` carrying this repository's real label set, and a state file to read back."""
-    state = tmp_path / "gh-state.json"
-    # `bug` and `dependencies` exist in 8fqycwdt8v-oss/Chemclaw3; `mutation-testing` does not.
-    state.write_text(json.dumps({"labels": ["bug", "dependencies"], "issues": [], "comments": []}))
+def fake_gitea() -> Iterator[tuple[str, dict[str, Any]]]:
+    """A Gitea stand-in carrying this repository's real label set; yields (api url, state)."""
+    # `bug` and `dependencies` exist in robert/Chemclaw3; `mutation-testing` does not.
+    _FakeGitea.state = {
+        "labels": [{"id": 1, "name": "bug"}, {"id": 2, "name": "dependencies"}],
+        "issues": [],
+        "comments": [],
+    }
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeGitea)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/api/v1", _FakeGitea.state
+    finally:
+        server.shutdown()
+        server.server_close()
 
-    binary = tmp_path / "bin" / "gh"
-    binary.parent.mkdir()
-    binary.write_text(_FAKE_GH)
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
-    return state
 
-
-def _run_notification(state: Path) -> subprocess.CompletedProcess[str]:
-    """The failure step, run the way a runner runs it: `bash -e`, with `gh` on `PATH`."""
-    env = dict(os.environ)
-    env["PATH"] = f"{state.parent / 'bin'}{os.pathsep}{env['PATH']}"
-    env["FAKE_GH_STATE"] = str(state)
-    env["GH_TOKEN"] = "not-a-real-token"
-    env["RUN_URL"] = "https://example.invalid/run/1"
+def _run_notification(
+    api_url: str, *, token: str = "not-a-real-token"
+) -> subprocess.CompletedProcess[str]:
+    """The failure step, run the way the workflow runs it: its `run:` line with its `env:`."""
+    step = _steps()["File an issue when the run reports something"]
+    env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    env.update(
+        GITEA_API_URL=api_url,
+        GITEA_REPOSITORY="robert/Chemclaw3",
+        GITEA_TOKEN=token,
+        RUN_URL="https://example.invalid/run/1",
+        OUTCOME="failed",
+    )
     return subprocess.run(
-        ["bash", "-e", "-c", _script("File an issue when the run reports something")],
+        ["bash", "-e", "-c", str(step["run"])],
         capture_output=True,
         text=True,
         env=env,
-        cwd=state.parent,
+        cwd=_ROOT,
     )
 
 
-def test_the_failure_notification_files_an_issue_with_the_label_it_asks_for(fake_gh: Path) -> None:
+def test_the_notification_step_reads_the_gitea_api_and_not_gh() -> None:
+    """`gh` only speaks to GitHub; the step must ask the runner's own server."""
+    step = _steps()["File an issue when the run reports something"]
+    assert "gh " not in step["run"], "the `gh` CLI cannot reach Gitea"
+    assert step["env"]["GITEA_API_URL"] == "${{ github.api_url }}"
+    assert step["env"]["GITEA_TOKEN"] == "${{ github.token }}"
+    workflow: Any = yaml.safe_load(_WORKFLOW.read_text())
+    assert workflow["permissions"]["issues"] == "write", "the job token needs to write issues"
+
+
+def test_the_failure_notification_files_an_issue_with_the_label_it_asks_for(
+    fake_gitea: tuple[str, dict[str, Any]],
+) -> None:
     """The whole point of the step: a red run leaves an issue behind, not just a red run."""
-    result = _run_notification(fake_gh)
+    api_url, state = fake_gitea
+    result = _run_notification(api_url)
     assert result.returncode == 0, result.stderr
-    assert json.loads(fake_gh.read_text())["issues"] == [1], result.stderr
+    assert [issue["number"] for issue in state["issues"]] == [1], result.stderr
+    assert "mutation-testing" in {label["name"] for label in state["labels"]}, "label was created"
 
 
 def test_a_second_failure_comments_on_the_open_issue_instead_of_filing_another(
-    fake_gh: Path,
+    fake_gitea: tuple[str, dict[str, Any]],
 ) -> None:
     """Dedup is what keeps three red weeks from being three issues — it needs the label to exist."""
-    assert _run_notification(fake_gh).returncode == 0
-    second = _run_notification(fake_gh)
+    api_url, state = fake_gitea
+    assert _run_notification(api_url).returncode == 0
+    second = _run_notification(api_url)
     assert second.returncode == 0, second.stderr
 
-    state = json.loads(fake_gh.read_text())
-    assert state["issues"] == [1]
+    assert [issue["number"] for issue in state["issues"]] == [1]
     assert state["comments"] == ["1"]
+    assert sum(label["name"] == "mutation-testing" for label in state["labels"]) == 1
+
+
+def test_a_rejected_token_fails_the_step_without_printing_it(
+    fake_gitea: tuple[str, dict[str, Any]],
+) -> None:
+    """A step that swallows an API error is a notification that goes quiet; and it never echoes."""
+    api_url, state = fake_gitea
+    result = _run_notification(api_url, token="wrong-token-value")
+    assert result.returncode != 0
+    assert "HTTP 401" in result.stderr
+    assert "wrong-token-value" not in result.stdout + result.stderr
+    assert state["issues"] == []
 
 
 def _gate_workspace(tmp_path: Path, *, stats: dict[str, int], missing: str | None) -> Path:
@@ -227,14 +285,13 @@ _NOT_COPIED: dict[str, str] = {
 def _effective_also_copy() -> list[str]:
     """`also_copy` as mutmut resolves it: ours plus the defaults upstream appends.
 
-    Read through `Config`, the accessor `mutmut.__main__.copy_also_copy_files` uses, so upstream
+    Read through `config()`, the accessor `mutmut.__main__.copy_also_copy_files` uses, so upstream
     dropping a default shows up here.
     """
     probe = (
         "import json\n"
-        "from mutmut.configuration import Config\n"
-        "Config.ensure_loaded()\n"
-        "print(json.dumps([str(p) for p in Config.get().also_copy]))\n"
+        "from mutmut.configuration import config\n"
+        "print(json.dumps([str(p) for p in config().also_copy]))\n"
     )
     result = subprocess.run(
         [sys.executable, "-"], input=probe, capture_output=True, text=True, cwd=_ROOT
@@ -356,6 +413,10 @@ _THE_SELECTION_THE_FLOOR_WAS_MEASURED_OVER = (
     "tests/test_note_visibility.py",
     "tests/test_org_skills.py",
     "tests/test_plan_gate.py",
+    "tests/test_plan_inbox.py",
+    "tests/test_plan_link.py",
+    "tests/test_plan_scope.py",
+    "tests/test_plan_state.py",
     "tests/test_postgres_store.py",
     "tests/test_properties_core.py",
     "tests/test_publish_end_to_end.py",

@@ -181,9 +181,25 @@ def recovery_settings(target: datetime, archive_dir: str) -> list[str]:
     ]
 
 
+def bind_host() -> str:
+    """The host address the drill publishes its containers' ports on.
+
+    Loopback, because the drill's containers must not be reachable from the network. A drill that
+    runs inside a container (a CI job whose Docker daemon is another host) cannot reach the daemon
+    host's loopback; there `CHEMCLAW_DRILL_BIND_HOST=0.0.0.0` publishes them on the daemon host and
+    `CHEMCLAW_DRILL_CONNECT_HOST` names how to get there from inside (`host.docker.internal`).
+    """
+    return os.environ.get("CHEMCLAW_DRILL_BIND_HOST", "127.0.0.1")
+
+
+def connect_host() -> str:
+    """The host the drill connects to a published port on: loopback unless told otherwise."""
+    return os.environ.get("CHEMCLAW_DRILL_CONNECT_HOST", "127.0.0.1")
+
+
 def dsn(port: int, user: str = _DB_USER, password: str = _DB_PASSWORD) -> str:
-    """A loopback DSN for a published port."""
-    return f"postgresql://{user}:{password}@127.0.0.1:{port}/{_DB_NAME}"
+    """A DSN for a published port (loopback unless `CHEMCLAW_DRILL_CONNECT_HOST` says otherwise)."""
+    return f"postgresql://{user}:{password}@{connect_host()}:{port}/{_DB_NAME}"
 
 
 def docker(*args: str, timeout: float = 300.0, check: bool = True, merge: bool = False) -> str:
@@ -273,7 +289,7 @@ class Stack:
         """`docker run -d` one labelled container on the run network; its published port."""
         name = self.container(role)
         args = ["run", "-d", "--name", name, "--network", self.network]
-        args += ["--label", f"{LABEL}={self.run_id}", "-p", f"127.0.0.1::{port}"]
+        args += ["--label", f"{LABEL}={self.run_id}", "-p", f"{bind_host()}::{port}"]
         for key, value in env.items():
             args += ["-e", f"{key}={value}"]
         docker(*args, *tail)
@@ -643,7 +659,7 @@ async def _temporal_client(port: int) -> Any:
     last: Exception | None = None
     while time.monotonic() < deadline:
         try:
-            client = await Client.connect(f"127.0.0.1:{port}")
+            client = await Client.connect(f"{connect_host()}:{port}")
             await client.count_workflows(f'WorkflowType = "{_WORKFLOW_TYPE}"')
             return client
         except Exception as exc:

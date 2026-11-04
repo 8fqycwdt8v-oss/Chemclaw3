@@ -31,7 +31,7 @@ from starlette.types import ASGIApp
 
 from chemclaw.connectors.caller import bind_caller, reset_caller
 from chemclaw.core import backend_rpc, db
-from chemclaw.core.asgi import BodySizeLimit
+from chemclaw.core.asgi import NO_FRAMEWORK_TELEMETRY, BodySizeLimit
 from chemclaw.core.call_identity import (
     HEADER_ACTOR,
     HEADER_CORRELATION,
@@ -39,7 +39,7 @@ from chemclaw.core.call_identity import (
     HEADER_SESSION,
 )
 from chemclaw.core.config import settings
-from chemclaw.core.errors import AtCapacityError
+from chemclaw.core.errors import AtCapacityError, SubsystemUnavailableError
 from chemclaw.core.metrics import CONTENT_TYPE, METRICS
 from chemclaw.core.tracing import continue_trace
 
@@ -317,6 +317,23 @@ def _sanitize_tool_errors(server: FastMCP, *, name: str) -> None:
                 # tell "ask again" from "broken".
                 busy = exc.__cause__
                 raise ToolError(f"Error executing tool {tool_name}: {busy.marker} {busy}") from busy
+            if isinstance(exc.__cause__, SubsystemUnavailableError):
+                # A dependency is down and the exception's words were written for the chemist (see
+                # `core/errors.SubsystemUnavailableError`). The generic notice stays at the head,
+                # because the client reads it to class this as a retryable fault; the sentence
+                # follows, so the model can say "the calculation service is down" instead of
+                # guessing at a transient glitch (measured: it called a missing backend "likely a
+                # transient service issue").
+                outage = exc.__cause__
+                logger.warning(
+                    "connector %s: tool %r could not run, a dependency is down: %s",
+                    name,
+                    tool_name,
+                    outage,
+                )
+                raise ToolError(
+                    f"Error executing tool {tool_name}: an internal error occurred: {outage}"
+                ) from outage
             if isinstance(exc.__cause__, ValueError):
                 raise  # a deliberately-worded domain message (or a validation error) — safe as-is
             logger.exception(
@@ -450,7 +467,9 @@ def connector_app(
                 if report is not None:
                     report.cancel()
 
-    app = FastAPI(title=f"chemclaw-connector-{name}", lifespan=lifespan)
+    app = FastAPI(
+        title=f"chemclaw-connector-{name}", lifespan=lifespan, telemetry=NO_FRAMEWORK_TELEMETRY
+    )
     app.add_middleware(CallerLogMiddleware, connector=name)
     # Always installed; resolves the manifest's auth on first request and passes through for
     # `mode: none`, so no bundle can forget to wire it.

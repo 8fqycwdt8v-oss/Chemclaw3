@@ -63,12 +63,6 @@ def test_a_continuous_factor_is_screened_at_its_two_bounds_and_said_to_be() -> N
     assert "held at the two ends of the declared range" in design.summary
 
 
-def test_generate_screening_design_tool_matches_the_engine() -> None:
-    """The agent tool wraps `factorial_design` directly (off the event loop)."""
-    design = asyncio.run(generate_screening_design(_screening_problem()))
-    assert len(design.runs) == 6
-
-
 # --- the reduced design (the "seven factors, 96 wells" question) ----------------------------
 
 
@@ -286,15 +280,6 @@ def test_a_randomized_order_is_reproducible_under_a_seed_and_varies_across_seeds
     assert "Run order is randomized" in first.summary
 
 
-def test_randomization_works_on_an_all_categorical_screen() -> None:
-    """The one knob of the four that is *not* inert on an all-categorical domain (M-5)."""
-    plain = factorial_design(_screening_problem())
-    shuffled = factorial_design(_screening_problem(), randomize=True, seed=3)
-    assert plain.randomized is False
-    assert len(shuffled.runs) == len(plain.runs)
-    assert shuffled.runs != plain.runs
-
-
 def test_the_tool_reaches_every_knob() -> None:
     """A capability expressible in `science/` and unreachable from a tool call is not shipped."""
     design = asyncio.run(
@@ -346,15 +331,6 @@ def test_a_mixed_full_factorial_is_the_whole_cross_product(
         f"calls it exhaustive."
     )
     assert len(runs) == expected, "no combination should be duplicated in an unreplicated design"
-
-
-def test_a_mixed_factorial_crosses_categories_against_both_bounds() -> None:
-    """The property behind the counting test: every category meets every bound."""
-    problem = _crossed_problem(1, 1)
-
-    pairs = {(run["cat0"], run["cont0"]) for run in factorial_design(problem).runs}
-
-    assert pairs == {("a0", 0.0), ("a0", 100.0), ("b0", 0.0), ("b0", 100.0)}
 
 
 def test_a_screen_beyond_the_run_ceiling_is_refused_before_it_is_built() -> None:

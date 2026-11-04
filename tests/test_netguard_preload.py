@@ -79,7 +79,7 @@ def test_the_entrypoint_puts_the_project_venv_back_in_front_of_the_base_images()
 
 
 @pytest.fixture(scope="module")
-def interposer() -> Path:
+def interposer(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The built `.so`, compiled by the same script the image build runs.
 
     One build recipe means the suite proves the binary the image ships, and `-Werror` covers the
@@ -88,12 +88,9 @@ def interposer() -> Path:
     if shutil.which(os.environ.get("CC", "gcc")) is None:  # pragma: no cover - toolchain-dependent
         pytest.skip("no C compiler: the interposer cannot be built, so nothing here is measured")
     # Build into a directory that does not exist yet, as the image does (`/app/lib`), so the
-    # script's own directory creation is exercised.
-    target = (
-        Path(os.environ.get("PYTEST_DEBUG_TEMPROOT", "/tmp"))
-        / "netguard-preload-build"
-        / netguard_preload.LIBRARY_NAME
-    )
+    # script's own directory creation is exercised. Per process: a fixed /tmp path was written by
+    # two xdist workers at once and one of them preloaded a half-written library.
+    target = tmp_path_factory.mktemp("netguard") / "lib" / netguard_preload.LIBRARY_NAME
     subprocess.run(
         ["sh", str(_BUILD_SCRIPT), str(netguard_preload.SOURCE), str(target)],
         check=True,

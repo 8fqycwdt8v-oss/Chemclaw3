@@ -58,7 +58,11 @@ start() {
     log "$name already running (pid $(cat "$pidfile"))"
     return
   fi
-  nohup "$@" >"$LIVE_DIR/e2e-$name.log" 2>&1 &
+  # Appended under a marker, for the reason `processes.sh::start` gives: a restart must not erase
+  # the log of the process it replaced.
+  printf '\n[e2e] %s starting at %s\n' "$name" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    >>"$LIVE_DIR/e2e-$name.log"
+  nohup "$@" >>"$LIVE_DIR/e2e-$name.log" 2>&1 &
   echo $! >"$pidfile"
   log "$name started (pid $(cat "$pidfile"))"
 }
@@ -279,7 +283,7 @@ readonly LANE_ENV_VARS=(
   CHEMCLAW_DATA_SOURCES CHEMCLAW_ELN_EXPORT_DIR CHEMCLAW_ORD_EXPORT_DIR
   CHEMCLAW_PROPS_TOKEN CHEMCLAW_RXNPREDICT_TOKEN CHEMCLAW_CHEM_TOKEN CHEMCLAW_SAFETY_TOKEN
   CHEMCLAW_CALC_TOKEN CHEMCLAW_PYEXEC_TOKEN
-  CHEMCLAW_MCP_REPO
+  CHEMCLAW_MCP_REPO CHEMCLAW_LIVE_SAMPLING_BIN
 )
 # **What is deliberately not persisted: the model gateway, and above all its key.** These were in
 # the list above, so a restart "back to the mock" — `processes.sh restart api` from a shell naming

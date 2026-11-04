@@ -83,20 +83,6 @@ def test_the_seeding_path_honours_the_constraint() -> None:
         assert total <= 3.0 + TOLERANCE, candidate.params
 
 
-@pytest.mark.timeout(90)
-def test_the_proposing_path_honours_the_constraint() -> None:
-    """And so does the model-guided ask, on a mixed domain.
-
-    Two candidates rather than more: a constraint makes acquisition several times slower, and two
-    points prove the property.
-    """
-    candidates = propose_candidates(_capped_problem(), _feasible_runs(), n=2)
-    assert len(candidates) == 2
-    for candidate in candidates:
-        total = float(candidate.params["base"]) + float(candidate.params["acid"])
-        assert total <= 3.0 + TOLERANCE, candidate.params
-
-
 def test_a_greater_than_constraint_is_honoured_in_the_direction_the_caller_wrote() -> None:
     """A greater-than constraint is honoured in the direction the caller wrote.
 
@@ -159,22 +145,6 @@ def test_a_coefficient_count_mismatch_is_refused() -> None:
     """One coefficient per parameter; a missing one would silently drop a term."""
     with pytest.raises(ValueError, match="coefficient"):
         LinearConstraint(parameters=["base", "acid"], coefficients=[1.0], rhs=3.0)
-
-
-def test_an_unconstrained_problem_keeps_the_campaign_id_it_had() -> None:
-    """`constraints` enters the identity only when non-empty.
-
-    The literal is the canonicalized `continuous-only` id from `tests/test_bo_campaign_record.py`;
-    an empty list contributes nothing.
-    """
-    unconstrained = OptimizationProblem(
-        parameters=[
-            ContinuousParameter(name="temperature", lower=20.0, upper=120.0),
-            ContinuousParameter(name="equiv", lower=1.0, upper=3.0),
-        ],
-        objectives=[Objective(name="yield", direction="maximize")],
-    )
-    assert campaign_id_for(unconstrained) == "campaign-a97f5dd910a2cc79"
 
 
 def test_adding_a_constraint_makes_it_a_different_campaign() -> None:

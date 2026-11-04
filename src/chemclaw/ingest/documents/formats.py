@@ -21,6 +21,24 @@ EXTENSIONS: dict[str, str] = {
 SUPPORTED_EXTENSIONS = frozenset(EXTENSIONS)
 SUPPORTED_CONTENT_TYPES = frozenset(EXTENSIONS.values())
 
+# Pictures a chemist may upload to a conversation, kept as bytes for the structure reader and never
+# parsed into text. Deliberately outside `EXTENSIONS`: a share crawl does not open images, and
+# `parse._PARSERS` keeps matching `EXTENSIONS` alone. What an upload *is* is decided by its bytes
+# (`image.read_image_header`); a name or declared type here only makes a mismatch a refusal.
+IMAGE_EXTENSIONS: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+IMAGE_CONTENT_TYPES = frozenset(IMAGE_EXTENSIONS.values())
+
+
+def claims_image(name: str, declared: str | None = None) -> bool:
+    """Whether the filename or the declared type says this upload is a PNG or JPEG picture."""
+    if declared and declared.split(";")[0].strip().lower() in IMAGE_CONTENT_TYPES:
+        return True
+    return name.lower().endswith(tuple(IMAGE_EXTENSIONS))
+
 
 def content_type_for(name: str, declared: str | None = None) -> str:
     """Resolve a content type from the declared value, falling back to the file extension.

@@ -819,6 +819,36 @@ def test_an_answer_of_nothing_but_whitespace_is_still_an_empty_answer() -> None:
     assert kept is None, "a real answer with surrounding whitespace must not be called empty"
 
 
+def test_a_turn_that_ended_by_asking_the_chemist_a_question_is_not_a_silent_failure() -> None:
+    """The question is the ending of the turn, so no "ended without an answer" error follows it.
+
+    Measured on a live run: `ask_clarifying_question` streamed its `question` event and the turn
+    then reported `empty_answer`, "this is a failure, not an empty result", to a chemist who had
+    just been asked something.
+    """
+    from chemclaw.agent.session import TurnSession
+    from chemclaw.api.events import QuestionEvent
+    from chemclaw.api.runner import _empty_answer_event, _settle_outcome
+    from chemclaw.api.runner_trace import ToolCallTrace
+
+    ledger = _ledger(answer_parts=[])
+    ledger.note_event(QuestionEvent(question="Which reaction do you mean?", options=[]))
+
+    before = METRICS.value("chemclaw_turn_empty_answers_total")
+    assert _empty_answer_event(TurnSession(session_id="s1"), ToolCallTrace(), ledger) is None
+    assert METRICS.value("chemclaw_turn_empty_answers_total") == before
+    assert _settle_outcome(ledger) == "answered"
+
+
+def test_a_question_does_not_excuse_a_turn_that_was_cancelled_or_errored() -> None:
+    from chemclaw.api.runner import _settle_outcome
+
+    asked_then_cancelled = _ledger(answer_parts=[], asked_question=True, cancelled=True)
+    assert _settle_outcome(asked_then_cancelled) == "abandoned"
+    asked_then_failed = _ledger(answer_parts=[], asked_question=True, error_code="boom")
+    assert _settle_outcome(asked_then_failed) == "errored"
+
+
 def test_the_sentence_does_not_read_as_two_sentences_with_a_stray_bracket() -> None:
     """The session id closes the sentence rather than trailing it after a full stop."""
     for message in (
@@ -828,3 +858,66 @@ def test_the_sentence_does_not_read_as_two_sentences_with_a_stray_bracket() -> N
     ):
         assert message.endswith("(session s1).")
         assert ". (session" not in message
+
+
+# --------------------------------------------------------------------------------------------
+# FastAPI's own OpenTelemetry stays off: `core/tracing.py` is the one span source.
+# --------------------------------------------------------------------------------------------
+
+
+def test_the_framework_records_no_request_span_under_an_installed_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a real provider installed, FastAPI records no span of its own for a request.
+
+    FastAPI reads the global provider per request and, by default, opens a span for every one.
+    The global is patched rather than set, because `set_tracer_provider` is once per process. The
+    exporter must see *something* first, so a blind instrument cannot pass this.
+    """
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(otel_trace, "get_tracer_provider", lambda: provider)
+
+    with otel_trace.get_tracer_provider().get_tracer("control").start_as_current_span("control"):
+        pass
+    assert [span.name for span in exporter.get_finished_spans()] == ["control"]
+
+    client = TestClient(_app(_FakeAgent()))
+    assert client.get("/healthz").status_code == 200
+    framework = [
+        span.name
+        for span in exporter.get_finished_spans()
+        if span.instrumentation_scope is not None and span.instrumentation_scope.name == "fastapi"
+    ]
+    assert framework == [], f"FastAPI recorded its own request spans: {framework}"
+
+
+def test_every_fastapi_app_this_repository_builds_turns_framework_telemetry_off() -> None:
+    """Every `FastAPI(...)` under `src/` passes `telemetry=NO_FRAMEWORK_TELEMETRY`.
+
+    The behavioural test above drives the front door; this holds the connector server and the
+    dev tools to the same switch, and asserts it found the front door so its scope is not empty.
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "src"
+    built: dict[str, bool] = {}
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "FastAPI":
+                switched = any(
+                    keyword.arg == "telemetry"
+                    and isinstance(keyword.value, ast.Name)
+                    and keyword.value.id == "NO_FRAMEWORK_TELEMETRY"
+                    for keyword in node.keywords
+                )
+                built[f"{path.relative_to(root)}:{node.lineno}"] = switched
+    assert any(site.startswith("chemclaw/api/app.py") for site in built), built
+    assert all(built.values()), {site: on for site, on in built.items() if not on}

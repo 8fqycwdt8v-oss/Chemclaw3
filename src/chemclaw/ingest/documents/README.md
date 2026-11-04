@@ -14,7 +14,8 @@ operator-facing guide is `docs/guides/sharedrive-concept.md`.
 
 | Module | What it is | Imports third-party document libraries? |
 | --- | --- | --- |
-| `formats.py` | the closed extension → content-type allowlist | no |
+| `formats.py` | the closed extension → content-type allowlist, and the image types an upload may be | no |
+| `image.py` | recognising an uploaded PNG or JPEG by its bytes and reading its pixel size from the header | no |
 | `binding.py` | the share's layout as a validated document (`DocumentShareBinding`) | no |
 | `crawl.py` | the stat-only walk: what is worth opening, and where to resume | no |
 | `chunk.py` | cutting a parsed document while keeping its page/slide/sheet coordinate | no |

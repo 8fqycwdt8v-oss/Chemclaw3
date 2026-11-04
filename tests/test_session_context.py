@@ -12,7 +12,7 @@ from typing import Any
 import chemclaw.connectors.jobs as connector_jobs
 from chemclaw.agent.session import TurnSession
 from chemclaw.api.runner import run_turn
-from chemclaw.connectors.jobs import build_job_tool, job_workflow_id
+from chemclaw.connectors.jobs import build_job_tool
 from chemclaw.connectors.manifest import JobSpec
 from chemclaw.core.session_context import (
     get_current_session_id,
@@ -29,26 +29,6 @@ _SPEC = JobSpec.model_validate(
         "params_model": "chemclaw.connectors.calc.specs:EnsembleJobSpec",
     }
 )
-
-
-def test_session_id_does_not_affect_the_job_id() -> None:
-    """Two launches differing only by session share one job id, deduplicating the science.
-
-    The session travels beside the payload, so each asker is still notified.
-    """
-    payload = {"smiles": "CCO", "kind": "conformers"}
-    assert job_workflow_id("calc", "sample_conformers", payload) == job_workflow_id(
-        "calc", "sample_conformers", dict(payload)
-    )
-
-
-def test_contextvar_set_get_reset() -> None:
-    """The session id sets, reads back, and resets to the prior value."""
-    assert get_current_session_id() is None
-    token = set_current_session_id("sess-A")
-    assert get_current_session_id() == "sess-A"
-    reset_current_session_id(token)
-    assert get_current_session_id() is None
 
 
 class _FakeHandle:

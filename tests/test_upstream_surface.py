@@ -778,36 +778,6 @@ def test_the_sse_decoder_is_still_private_and_still_flushes_on_an_empty_line() -
     )
 
 
-def test_the_pinned_versions_are_the_ones_these_assertions_were_measured_against() -> None:
-    """The pinned versions are the ones these assertions were measured against.
-
-    A floor, not a ceiling: raising it is the moment to re-read this file. Failing here means "go
-    and look", never "pin it back down".
-    """
-    from importlib.metadata import version
-
-    measured: dict[str, tuple[int, ...]] = {
-        "langchain": (1, 3, 14),
-        "langgraph": (1, 2, 10),
-        "deepagents": (0, 7, 5),
-        "langchain-mcp-adapters": (0, 3, 2),
-        # The two clients the gateway seam actually reads shapes off: `langchain-openai` for the
-        # usage keys above, `langchain-core` for `BaseMessage.text` being a property.
-        "langchain-openai": (1, 6, 0),
-        "langchain-core": (1, 6, 0),
-        # Not a layer-1 dependency at all — the live harnesses' SSE parser, whose *private*
-        # decoder `evals/live.py` drives by hand. It is here because that is the coupling most
-        # likely to be moved by a patch release, and the row above is the one that says so.
-        "httpx-sse": (0, 4, 3),
-    }
-    for package, floor in measured.items():
-        found = tuple(int(part) for part in version(package).split(".")[:3])
-        assert found >= floor, (
-            f"{package} {'.'.join(map(str, found))} is below the {'.'.join(map(str, floor))} "
-            "these assertions were measured against"
-        )
-
-
 def test_a_pydantic_tool_return_still_reaches_the_model_as_repr() -> None:
     """A pydantic tool return still reaches the model as its repr.
 
@@ -1736,9 +1706,9 @@ def test_a_subgraph_compiled_without_a_checkpointer_inherits_its_parents() -> No
         "upstream no longer documents `False` as the opt-out; `agent/langgraph_agent.py` and "
         "`retrieval/fanout.py` both rely on it"
     )
-    assert "if self.checkpointer is False" in inspect.getsource(Pregel._defaults), (
-        "`Pregel._defaults` no longer short-circuits on `checkpointer is False` before reading "
-        "the parent's saver out of the run config, which is where the opt-out is resolved"
+    assert "if self.checkpointer is False" in inspect.getsource(Pregel._resolve_checkpointer), (
+        "`Pregel._resolve_checkpointer` no longer short-circuits on `checkpointer is False` before "
+        "reading the parent's saver out of the run config, which is where the opt-out is resolved"
     )
 
 

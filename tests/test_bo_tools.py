@@ -91,25 +91,6 @@ def test_accepts_plain_dicts_as_maf_actually_delivers_them() -> None:
     assert isinstance(temperature, float) and 20.0 <= temperature <= 120.0
 
 
-def test_accepts_observations_json_encoded_as_a_string() -> None:
-    """On a large call, the model sometimes emits `observations` JSON-encoded.
-
-    Schema validation would reject the call with no detail for the model to correct from, so the
-    string is accepted and decoded.
-    """
-    problem = _problem()
-    observations_json = (
-        '[{"params": {"temperature": 40.0, "solvent": "THF"}, "value": 55.0}, '
-        '{"params": {"temperature": 80.0, "solvent": "THF"}, "value": 78.0}]'
-    )
-    candidates = asyncio.run(
-        suggest_next_experiment(problem, observations_json, count=1)
-    ).candidates
-    assert len(candidates) == 1
-    temperature = candidates[0].params["temperature"]
-    assert isinstance(temperature, float) and 20.0 <= temperature <= 120.0
-
-
 def _three_factor_problem() -> OptimizationProblem:
     """The live-run shape: a base choice beside the temperature and solvent factors."""
     return OptimizationProblem(

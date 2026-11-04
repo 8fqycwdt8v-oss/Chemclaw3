@@ -511,7 +511,7 @@ def test_the_memory_corpus_leaves_citation_only_records_out_and_stays_complete(
 
 
 async def test_the_durable_store_keeps_the_tier_and_withholds_it_from_structure_search() -> None:
-    """`110`'s column round-trips, the upsert moves it, and `structurally_withheld` reads it."""
+    """`110`'s column round-trips, the upsert moves it, and `servable` reads it."""
     await migrated_db_or_skip()
     store = PostgresReactionRecordStore()
     source = "tier-test-source"
@@ -528,12 +528,20 @@ async def test_the_durable_store_keeps_the_tier_and_withholds_it_from_structure_
     read = await store.read("tier-cited", source)
     assert read is not None and read.tier is RecordTier.CITATION_ONLY
     refs = [(source, "tier-cited"), (source, "tier-drawn"), ("", "tier-cited")]
-    assert await store.structurally_withheld(refs) == {(source, "tier-cited"), ("", "tier-cited")}
+    assert await store.servable(refs) == {(source, "tier-drawn")}
     assert await store.retracted(refs) == set(), "citation-only is not a withdrawal"
+    absent = (source, "tier-never-recorded")
+    assert await store.servable([*refs, absent]) == {(source, "tier-drawn")}, (
+        "only a held, structured, current record may stand behind a cited structure hit"
+    )
 
     # An amendment that draws the partner moves the row back, through the same upsert.
     await store.record([cited.model_copy(update={"tier": RecordTier.STRUCTURED})], source)
-    assert await store.structurally_withheld(refs) == set()
+    assert await store.servable(refs) == {
+        (source, "tier-cited"),
+        (source, "tier-drawn"),
+        ("", "tier-cited"),
+    }
 
 
 # --- every structural answer says what it did not search -------------------------------------
@@ -666,6 +674,42 @@ def test_a_complete_coverage_says_it_counts_structured_records_only(
     assert "structured records" in coverage["verdict"]
     assert "NOT SEARCHED: 1 citation-only ELN record(s)" in coverage["verdict"]
     assert "suzuki-cited" not in coverage["verdict"]
+
+
+def test_a_labelled_hit_beside_a_cited_record_says_the_cited_one_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A facet on a drawn species points to a citation-only record and says it is not in the count.
+
+    The label index holds one structured run of 6-chloroquinoline, fully labelled, so its coverage
+    is COMPLETE; a citation-only run of the same structure sits outside it. The sentence a reader
+    stopping early meets must be the pointer, not "COMPLETE" (the order `FingerprintSearch` already
+    keeps), and it must say the pointed-to record is in no count.
+    """
+    stores = _Stores()
+    structured = _flow_suzuki(
+        "suzuki-structured", partner_smiles=_PARTNER_SMILES, product_smiles=_PRODUCT_SMILES
+    )
+
+    async def _build() -> None:
+        await stores.sync(_write(tmp_path, _flow_suzuki("suzuki-cited"), structured))
+        for row in await stores.labels.stale("v-test", 100):
+            await stores.labels.store_labels(row, "v-test")
+
+    asyncio.run(_build())
+    _molfp, rxnfp = _tools_over(stores, monkeypatch)
+
+    payload = _payload(rxnfp, "substrate_precedent", {"smiles": _QUINOLINE})
+    assert [hit["reaction_id"] for hit in payload["hits"]] == ["suzuki-structured"]
+    assert payload["coverage"]["labelled"] == payload["coverage"]["total"] == 1
+    verdict = payload["coverage"]["verdict"]
+    cited = note_id_for_reaction("suzuki-cited", _SOURCE)
+    assert cited in verdict and "COMPLETE" in verdict, "the precondition: both clauses are said"
+    assert verdict.startswith("NOT SEARCHED"), verdict
+    assert "NOT counted" in verdict, verdict
+    # The control: with no pointed-to record there is nothing to say is uncounted.
+    clean = _payload(rxnfp, "substrate_precedent", {"smiles": _BROMOQUINOLINE})
+    assert "NOT counted" not in _verdict(clean)
 
 
 def test_a_query_no_citation_only_record_draws_is_counted_and_qualified_not_cited(

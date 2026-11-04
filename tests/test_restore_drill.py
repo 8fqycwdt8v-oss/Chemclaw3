@@ -22,6 +22,7 @@ from chemclaw.core.erasure_ledger import ErasureRecord
 from chemclaw.core.restore_check import Check, Snapshot
 from chemclaw.kg.note import _CALC_REF
 from chemclaw.science.calc.store import CalculationKey
+from tests.emulation import skip_in_job_container
 
 #: The head of the skip reason an absent Docker daemon produces, counted by `tests/conftest.py`.
 DOCKER_SKIP = "Docker unavailable"
@@ -200,6 +201,23 @@ def test_the_make_target_and_the_readme_name_the_drill() -> None:
     assert "restore_drill" in readme
 
 
+def test_the_drill_publishes_and_connects_on_loopback_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loopback is the default for both; a job container names the daemon host instead."""
+    monkeypatch.delenv("CHEMCLAW_DRILL_BIND_HOST", raising=False)
+    monkeypatch.delenv("CHEMCLAW_DRILL_CONNECT_HOST", raising=False)
+    assert drill.bind_host() == "127.0.0.1"
+    assert drill.connect_host() == "127.0.0.1"
+    assert "@127.0.0.1:5433/" in drill.dsn(5433)
+
+    monkeypatch.setenv("CHEMCLAW_DRILL_BIND_HOST", "0.0.0.0")
+    monkeypatch.setenv("CHEMCLAW_DRILL_CONNECT_HOST", "host.docker.internal")
+    assert drill.bind_host() == "0.0.0.0"
+    assert drill.connect_host() == "host.docker.internal"
+    assert "@host.docker.internal:5433/" in drill.dsn(5433)
+
+
 def _labelled(run_id: str) -> str:
     """The Docker resources still labelled for `run_id` (containers, volumes, networks)."""
     selector = f"label={drill.LABEL}={run_id}"
@@ -209,6 +227,7 @@ def _labelled(run_id: str) -> str:
     return out.strip()
 
 
+@skip_in_job_container
 @pytest.mark.timeout(900)
 def test_the_drill_restores_a_backup_to_its_marker() -> None:
     """The whole drill, against a real Postgres and a real Temporal, in containers of its own.

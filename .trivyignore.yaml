@@ -42,6 +42,14 @@ vulnerabilities:
       upgradable by any change here, and reached only by running pip, which this image never does
       at runtime.
     expired_at: 2027-03-14
+  - id: CVE-2026-114613
+    statement: >-
+      The same msgpack 1.1.2 vendored inside pip 26.2.1 as the entry above, reported again under a
+      second id (HIGH, fixed in msgpack 1.2.3) from 2026-10-28, when the image scan began failing on
+      every branch. Measured on the CI image scan: library msgpack, installed 1.1.2, no PkgPath;
+      `uv.lock` contains no msgpack, so `make deps-audit` is unaffected and no change here can move
+      pip's bundled copy. Reached only by running pip, which this image never does at runtime.
+    expired_at: 2027-01-31
   - id: CVE-2025-47273
     statement: >-
       setuptools 70.3.0 as pip 26.2.1's vendored pkg_resources. The interpreter's own setuptools is

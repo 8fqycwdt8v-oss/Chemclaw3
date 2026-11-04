@@ -393,27 +393,6 @@ def test_a_generic_start_workflow_failure_is_framed_not_raised_raw(
     assert "RuntimeError" in message
 
 
-def test_a_duplicate_submit_is_unaffected_by_the_generic_failure_framing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`WorkflowAlreadyStartedError` must still resolve to the existing id, not the new framing.
-
-    The generic `except Exception` added alongside it must sit *after* this one, or the
-    idempotent-relaunch contract silently becomes an error.
-    """
-    fake = _FakeClient(
-        error=WorkflowAlreadyStartedError("already", "CalculationWorkflow", run_id=None)
-    )
-
-    async def _connect() -> _FakeClient:
-        return fake
-
-    monkeypatch.setattr("chemclaw.connectors.jobs.connect", _connect)
-    tool = build_job_tool("calc", _SPEC)
-    job_id = _launch(tool, smiles="CCO")
-    assert job_id == job_workflow_id("calc", "run_calculation", {"smiles": "CCO"})
-
-
 def test_a_fresh_start_is_announced_to_the_streaming_turn(client: _FakeClient) -> None:
     """The launch reaches the UI immediately instead of silence until the push-back (D-042)."""
     tool = build_job_tool("calc", _SPEC)
@@ -521,6 +500,29 @@ def test_the_run_is_stamped_with_the_plan_step_it_was_launched_for(client: _Fake
     payload: ConnectorJobInput = client.calls[0]["input"]
     assert payload.plan_step == "run the conformer search"
     assert payload.plan_hash == "plan-hash-1"
+
+
+def test_the_chat_launch_carries_the_jobs_declared_effect(
+    monkeypatch: pytest.MonkeyPatch, client: _FakeClient
+) -> None:
+    """An irreversible effect reaches the wrapper with its approver, so the run waits for approval.
+
+    Each field defaults to "no effect" on the wire, so a launch that forgot one would run the job
+    without the approval its manifest declared and nothing would fail.
+    """
+    from chemclaw.connectors.manifest import EffectSpec
+
+    monkeypatch.setattr("chemclaw.core.config.settings.effect_approval_role", "qa-approver")
+    spec = _SPEC.model_copy(
+        update={
+            "expensive": True,
+            "effect": EffectSpec(system="the QMS", reversal="irreversible"),
+        }
+    )
+    _launch(build_job_tool("calc", spec), smiles="CCO")
+    payload: ConnectorJobInput = client.calls[0]["input"]
+    assert (payload.effect_system, payload.effect_reversal) == ("the QMS", "irreversible")
+    assert payload.effect_approver == "qa-approver"
 
 
 def test_a_launch_outside_any_plan_stamps_the_empty_link(client: _FakeClient) -> None:

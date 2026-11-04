@@ -586,3 +586,117 @@ async def test_a_refused_row_inside_a_batch_is_still_named_with_its_table_and_ca
             "left — psycopg rolls a refused `executemany` back whole, which is why the replay "
             "is what puts them there"
         )
+
+
+# --- A superseded epoch is not read as current ------------------------------------------------
+
+
+async def _store_statuses(dsn: str) -> dict[str, str]:
+    """`calculation.status` by `calc_ref`, read out of the stand-in site database."""
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        await conn.execute(f"SET search_path={_STORE}")
+        rows = await _rows(conn, "SELECT calc_ref, status FROM calculation")
+    return {row[0]: row[1] for row in rows}
+
+
+async def test_a_calculation_published_before_an_epoch_bump_is_not_current_in_the_sink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row published live, then superseded by an epoch bump, reads `superseded` in the sink.
+
+    The epoch rides inside `params_hash`, so the successor is a different `calc_ref` and both rows
+    arrive `valid`. Driven from the cache and the outbox to the site's table, because the defect is
+    only visible there: the row's `status` is what a consumer filters on.
+
+    Four rows, so the control arms prove the flag is not blanket: `delivered` and `queued` are
+    superseded-epoch rows (one already at the sink, one still in the outbox), `current` is the
+    successor, and `unrecorded` was cached before migration 090 and proves nothing.
+    """
+    from datetime import UTC, datetime
+
+    from psycopg.types.json import Jsonb
+
+    from chemclaw.durable import publish_results
+    from chemclaw.publish import backfill
+    from chemclaw.science.calc.store import CALCULATION_EPOCH
+
+    await migrated_db_or_skip()
+    dsn = settings.postgres_dsn
+    await _create_store(dsn)
+    monkeypatch.setattr(outbox, "publishing_enabled", lambda: True)
+    monkeypatch.setattr(outbox, "enabled_names", lambda: ["e2e"])
+    old = f"before-{CALCULATION_EPOCH}"
+    cached = {
+        "delivered": old,
+        "queued": old,
+        "current": CALCULATION_EPOCH,
+        "unrecorded": "",
+    }
+    async with outbox._connect("test_fixture") as conn:
+        await conn.execute("DELETE FROM result_publications")
+        await conn.execute("DELETE FROM calculation_results")
+        for key, epoch in cached.items():
+            await conn.execute(
+                "INSERT INTO calculation_results (key, calc_type, calc_version, input_hash, "
+                "params_hash, result, created_at, epoch) VALUES (%s, 'pka', 'v1', 'h', 'p', %s, "
+                "%s, %s)",
+                (
+                    key,
+                    Jsonb({"smiles": "CCO", "pka": 4.2}),
+                    datetime(2026, 3, 1, tzinfo=UTC),
+                    epoch,
+                ),
+            )
+        await conn.commit()
+
+    async def _enqueue(key: str) -> None:
+        queued = await outbox.enqueue_payload(
+            calc_ref=key, calc_type="pka", payload={"smiles": "CCO", "pka": 4.2}
+        )
+        assert queued == 1, f"{key} did not project, so the assertions below prove nothing"
+
+    sink = SqlResultSink(
+        name="e2e",
+        tenant_id="site-a",
+        connection={
+            "driver": "chemclaw.publish.drivers.postgres:PostgresWarehouse",
+            "dsn": dsn,
+            "schema": _STORE,
+        },
+    )
+    try:
+        # Published live, before the bump: nothing yet distinguishes the old row from its successor.
+        for key in ("delivered", "current", "unrecorded"):
+            await _enqueue(key)
+        assert (await publish_results._drain_one("e2e", sink, 50)).delivered == 3
+        await _enqueue("queued")
+        before = await _store_statuses(dsn)
+        assert before == dict.fromkeys(("delivered", "current", "unrecorded"), "valid")
+
+        preview = await backfill.mark_superseded(dry_run=True, current_epoch=CALCULATION_EPOCH)
+        assert preview == 2, "the preview counts exactly the two superseded-epoch rows"
+        assert await _store_statuses(dsn) == before, "a dry run writes nothing"
+        async with outbox._connect("test_fixture") as conn:
+            cursor = await conn.execute(
+                "SELECT count(*) FROM result_publications "
+                "WHERE document ->> 'status' = 'superseded'"
+            )
+            row = await cursor.fetchone()
+        assert row is not None and row[0] == 0, "a dry run leaves the queue alone"
+
+        flagged = await backfill.mark_superseded(dry_run=False, current_epoch=CALCULATION_EPOCH)
+        assert flagged == 2
+        outcome = await publish_results._drain_one("e2e", sink, 50)
+        assert outcome.failed == 0, f"delivery failed: {outcome.reason}"
+        assert outcome.delivered == 2, "the delivered row went back to the queue, with the pending"
+
+        assert await _store_statuses(dsn) == {
+            "delivered": "superseded",
+            "queued": "superseded",
+            "current": "valid",
+            "unrecorded": "valid",
+        }
+        again = await backfill.mark_superseded(dry_run=False, current_epoch=CALCULATION_EPOCH)
+        assert again == 0, "a second pass finds nothing left to flag, so it re-delivers nothing"
+    finally:
+        await sink.aclose()

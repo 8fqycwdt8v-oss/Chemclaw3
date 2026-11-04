@@ -54,7 +54,7 @@ dependencies = [
     # (`docs/decisions/D-2026-08-14-two-http-stacks-is-the-price-of-the-openai-major.md`).
     "openai>=3.1",
     "drfp>=0.3.7",
-    "fastapi>=0.141.1",
+    "fastapi>=0.142",
     # HTTP client for the Entra token/OBO exchanges, the LLM provider seam, and the Nextflow
     # launcher. Declared explicitly: four first-party modules import it directly, so it is a
     # direct dependency, not merely transitive (via fastapi/mcp).
@@ -247,9 +247,12 @@ dependencies = [
     # typed wire of its `calc` and `rxnlabel` backends
     # (`D-2026-10-08-the-fleet-publishes-its-contracts-as-a-pinned-git-package`). Pinned by commit
     # because the `contracts-v1.0.0` tag could not be pushed; the pin moves to the tag, and `uv.lock`
-    # records the resolved commit either way. Needs GitHub at *build* time (the image builds with
-    # `git`), never at run time.
-    "chemclaw-contracts @ git+https://github.com/8fqycwdt8v-oss/Chemclaw3-mcp@8144370be839c6234de0ef4086ec5557214f5ad8#subdirectory=packages/chemclaw_contracts",
+    # records the resolved commit either way. Needs the private Gitea at *build* time (the image
+    # builds with `git`), never at run time: GitHub is retired (2026-10-25), the URL is the NAS
+    # Gitea's, in lower case because uv lower-cases the host and git's `insteadOf` match is
+    # case-sensitive. It carries no credential; `infra/ci/repo-git-auth.sh` adds one at run time
+    # (CI steps, the image build's secret), and a developer's git needs read access to that host.
+    "chemclaw-contracts @ git+http://git-server.internal:3030/robert/Chemclaw3-mcp.git@134b91902743b5c8d48cf97bc41f27a6f4f4bc32#subdirectory=packages/chemclaw_contracts",
     "temporalio[pydantic]>=1.30.0",
     "uvicorn>=0.51.0",
 ]
@@ -288,7 +291,9 @@ dev = [
     # is derived here while the parameterisation behind it is now the server's, so the two can
     # still diverge in both directions; making them provably agree needs the server to publish the
     # list, which is a cross-repo contract rather than a dependency move.
-    "tblite>=0.7.0",
+    # No linux/aarch64 wheel exists, and the CI job image is native arm64: tests/test_solvents.py
+    # skips its three tblite checks there and runs them on macOS and x86-64.
+    "tblite>=0.7.0; sys_platform != 'linux' or platform_machine == 'x86_64'",
     # Parallel test execution, opt-in through `make test-parallel`
     # (`D-2026-09-13-four-workers-is-a-third-of-the-wall-clock-and-a-different-failure-set`).
     # A *dev* dependency and not a default: it also registers the `xdist_group` marker, and this
@@ -322,12 +327,16 @@ explicit = true
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 # The other GPU runtime in the closure, with the same answer. xgboost (pulled in only by drfp)
-# depends on `nvidia-nccl-cu12` on Linux, ~400 MB of multi-GPU collectives. xgboost only loads
-# NCCL for distributed GPU training, and nothing here trains on a GPU. A marker that no platform
-# satisfies is uv's documented way to remove a transitive requirement. xgboost's CPU path, which
-# imports and fits without it, is asserted in tests/test_packaging.py.
+# depends on `nvidia-nccl-cu12` (newer releases: `-cu13`) on Linux, hundreds of MB of multi-GPU
+# collectives. xgboost only loads NCCL for distributed GPU training, and nothing here trains on a
+# GPU. A marker that no platform satisfies is uv's documented way to remove a transitive
+# requirement. xgboost's CPU path, which imports and fits without it, is asserted in
+# tests/test_packaging.py.
 [tool.uv]
-override-dependencies = ["nvidia-nccl-cu12 ; sys_platform == 'never'"]
+override-dependencies = [
+    "nvidia-nccl-cu12 ; sys_platform == 'never'",
+    "nvidia-nccl-cu13 ; sys_platform == 'never'",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -438,6 +447,8 @@ module = [
     "drfp",
     "openpyxl",
     "linear_operator.*",
+    # No linux/aarch64 wheel, so the arm64 CI image has no tblite to type-check against.
+    "tblite.*",
     # The Databricks SQL client is not a dependency of this repository: the warehouse driver module
     # is imported only where a binding names it, on a deployment that installed the client (see
     # `chemclaw/ingest/eln/warehouse/README.md`). Listed so `mypy --strict` checks that module's own
@@ -797,6 +808,15 @@ pytest_add_cli_args_test_selection = [
     # measurements of different things, reported as the before-and-after of one — the same
     # instrument error this repository keeps finding, one directory over.
     "tests/test_plan_gate.py",  # agent/plan_gate.py       66% ->  87%
+    # The four other files that drive `agent/plan_gate.py`: what an approval covers, the session's
+    # plan, the decision inbox and the plan link a call is stamped with. Measured on CI
+    # (workflow_dispatch, 2026-10-23): `plan_gate.py`'s `no_tests` mutants 34 -> 0 against the
+    # 2026-10-19 scheduled run, its killed count +15; the whole run 58.9% over 5,004 (59.0% before,
+    # over 48 fewer), so the floor and no-tests ceiling in mutants.yml stand: 58.9 - 5 is 53.9.
+    "tests/test_plan_scope.py",
+    "tests/test_plan_state.py",
+    "tests/test_plan_inbox.py",
+    "tests/test_plan_link.py",
     "tests/test_skill_backend.py",  # the former agent/skill_backend.py     51% ->  90%
     # The stored-tier half of `skills/backends.py` (`PermittedStoreBackend`), which the file holds
     # beside the reviewed tree's. Not measured: `make mutants` must re-record both rates.

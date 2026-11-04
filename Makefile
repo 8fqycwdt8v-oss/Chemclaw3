@@ -10,7 +10,7 @@ EVAL_CASE_SET_VERSION ?= live-cost-2026-09-14
 # failure seen only in parallel is re-run serially. Not `auto`: each worker draws its own Postgres
 # pools, so tests/conftest.py caps each worker's pool instead.
 PYTEST_WORKERS ?= 0
-PYTEST_XDIST := $(if $(filter-out 0,$(PYTEST_WORKERS)),-n $(PYTEST_WORKERS),)
+PYTEST_XDIST := $(if $(filter-out 0,$(PYTEST_WORKERS)),-n $(PYTEST_WORKERS) --dist loadgroup,)
 
 # How deps-audit classifies pip-audit output; tests/test_deploy_chart.py asserts against these.
 AUDIT_FOUND := Found [0-9]+ known vulnerabilit
@@ -57,7 +57,7 @@ SHELL := bash
   live-benchmark live-template-args live-verifier-margin live-data live-storm live-soak \
   live-soak-report live-leak-probe live-replicas \
   retrieval-arms hypothesis-recovery phoenix-publish explain model-text model-text-eval \
-  bench-backend-rpc restore-drill
+  bench-backend-rpc restore-drill test-pr test-meta test-impact impact-map
 
 help:  ## List every target, grouped by section.
 	@awk 'BEGIN {FS = ":.*?## "} /^##@ / {printf "\n\033[1m%s\033[0m\n", substr($$0, 5)} \
@@ -78,8 +78,62 @@ type:  ## Static type check, strict (the whole package, plus examples and tests)
 test:  ## Run the test suite (serial; `PYTEST_WORKERS=4` for ~2x, re-run a parallel-only failure serially).
 	uv run pytest $(PYTEST_XDIST)
 
-cov:  ## Run the test suite with coverage (first-party packages; report missing lines).
-	uv run pytest --cov --cov-report=term-missing $(PYTEST_XDIST)
+cov:  ## Run the test suite with coverage (first-party packages; report missing lines). SHARDS=N runs N groups.
+	@if [ "$(SHARDS)" = 1 ]; then uv run pytest --cov --cov-report=term-missing $(PYTEST_XDIST); exit $$?; fi; \
+	rc=0; for i in $$(seq 0 $(SHARD_LAST)); do \
+		files=$$(uv run python tests/impact.py shard $$i $(SHARDS)); \
+		echo "== test group $$((i + 1)) of $(SHARDS)"; \
+		if [ $$i = 0 ]; then append=; else append=--cov-append; fi; \
+		if [ $$i = $(SHARD_LAST) ]; then floor=; report=--cov-report=term-missing; else floor=--cov-fail-under=0; report=--cov-report=; fi; \
+		uv run pytest --cov $$append $$floor $$report $(PYTEST_XDIST) $$files || rc=1; \
+	done; exit $$rc
+
+# Pull-request tiers. A pull request runs `test-pr` and then `test-meta`, both without coverage; `main`
+# and the weekly run keep the full `make cov`, so nothing is dropped, only moved to where it is cheap.
+# META: tests of the repository's own structure (chart rendering, migration history, layering, prose
+# and decision-log rules). They read files and shell out to helm/git and cover almost none of `src/`.
+META_TESTS := test_deploy_chart test_helm_chart test_postgres_cluster_chart test_migrations_are_additive \
+	test_layering test_third_party_layering test_prose_contract test_upstream_surface test_repo_map \
+	test_suite_timeouts test_decision_log test_destructive_git_hook
+# SLOW: minutes each, run on every merge to `main` (full `make cov`) rather than on every pull request.
+SLOW_TESTS := --ignore=tests/test_restore_drill.py --ignore=tests/test_reizman.py \
+	--deselect=tests/test_bo_campaign.py::test_a_measured_campaign_outlives_the_ceiling_that_would_have_killed_it
+
+# Test groups run one after another (tests/impact.py shard): each starts fresh xdist workers, which bounds
+# their memory, so more workers fit in the CI VM. 1 is a single run, as before.
+SHARDS ?= 1
+SHARD_LAST := $(shell echo $$(( $(SHARDS) - 1 )))
+
+test-pr:  ## Pull-request full tier: all but META_TESTS, SLOW_TESTS and tests/pr_tier_skips.txt, no coverage.
+	@rc=0; for i in $$(seq 0 $(SHARD_LAST)); do \
+		files=$$(uv run python tests/impact.py shard $$i $(SHARDS) $(META_TESTS)); \
+		echo "== test group $$((i + 1)) of $(SHARDS)"; \
+		CHEMCLAW_PR_TIER=1 uv run pytest $(PYTEST_XDIST) $(SLOW_TESTS) $$files || rc=1; \
+	done; exit $$rc
+
+test-meta:  ## Pull-request tier 2: the META_TESTS only, no coverage.
+	uv run pytest $(PYTEST_XDIST) $(addprefix tests/,$(addsuffix .py,$(META_TESTS)))
+
+# Pull-request tier 0: run only the test files the diff can affect (tests/impact.py), then the structure
+# tests when the diff touched a path only they read. Anything the selector cannot place runs the whole
+# pull-request tier. `main` and the weekly run still run every test.
+BASE ?= origin/main
+test-impact:  ## Pull-request gate: the tests a diff against BASE can affect (falls back to test-pr + test-meta).
+	@sel=$$(uv run python tests/impact.py select $(BASE)) || exit 1; \
+	first=$$(printf '%s\n' "$$sel" | head -1); \
+	files=$$(printf '%s\n' "$$sel" | tail -n +2 | tr '\n' ' '); \
+	if [ "$$first" = FULL ]; then \
+		echo "impact: FULL (the diff touches something the map cannot place)"; \
+		$(MAKE) test-pr && $(MAKE) test-meta; \
+	else \
+		echo "impact: $$(echo $$files | wc -w | tr -d ' ') test files ($$first)"; \
+		if [ -n "$$files" ]; then uv run pytest $(PYTEST_XDIST) $(SLOW_TESTS) $$files || exit 1; fi; \
+		if [ "$$first" = META ]; then $(MAKE) test-meta; fi; \
+	fi
+
+impact-map:  ## Rebuild tests/impact_map.json from a full run recorded per test (run with `make up db-migrate` for completeness).
+	COVERAGE_FILE=$(CURDIR)/.cov-impact uv run pytest $(PYTEST_XDIST) --cov=chemclaw --cov-context=test --cov-report=
+	uv run python tests/impact.py build .cov-impact "$$(git rev-parse --short HEAD)"
 
 check: lint type test  ## The fast inner-loop gate: lint + type + test (no coverage floor).
 
@@ -268,8 +322,7 @@ helm-validate:  ## Render the Helm chart and validate it against the Kubernetes 
 
 kind-validate:  ## Offline: render the chart with deploy/kind/values-kind.yaml + the fleet, schema-check all of it.
 	@# Strict, without -ignore-missing-schemas: a kind cluster has no CRD the default schemas lack.
-	@# The fleet is rendered by render-fleet.sh from the sibling's chart when it has one, else from its
-	@# per-server files; the checks below are the same either way.
+	@# The fleet is rendered by render-fleet.sh from the sibling's chart.
 	@command -v helm >/dev/null || { echo "helm not installed - see docs/guides/runbook.md"; exit 1; }
 	@command -v kubeconform >/dev/null || { echo "kubeconform not installed - see docs/guides/runbook.md"; exit 1; }
 	@command -v kubectl >/dev/null || { echo "kubectl not installed (render-fleet.sh uses kubectl kustomize)"; exit 1; }
@@ -431,7 +484,7 @@ live-e2e-full-stack-status:  ## Show which four-repo-pass processes are running.
 	bash infra/live/e2e-full-stack/up.sh status
 
 live-jobs:  ## Run a real durable job end to end (Temporal + connector worker + Postgres; no LLM).
-	uv run python -m chemclaw.cli.live_jobs
+	uv run python -m chemclaw.cli.live_jobs $(ARGS)
 
 live-probes:  ## Ask the running front door the live probe set (exit 3 unreached, 2 ungraded).
 	uv run python -m chemclaw.cli.live_probes $(ARGS)

@@ -215,7 +215,7 @@ _CYCLE_EDGES: dict[Edge, str] = {
     ),
     ("chemclaw.spend", "chemclaw.agent"): (
         "the per-turn guard is a middleware over `agent.state.ChemclawState` and its wrap-up note "
-        "is an `agent.compaction.request_note`; the usage ledger charges the prefix "
+        "is an `agent.compaction.system_note`; the usage ledger charges the prefix "
         "`agent.context_budget` measures"
     ),
     ("chemclaw.agent", "chemclaw.spend"): (
@@ -386,6 +386,10 @@ _ALLOWED_MODULE_EDGES: set[Edge] = {
     # `Measurement`s the tier takes.
     ("chemclaw.agent", "chemclaw.analytical"),
     ("chemclaw.publish", "chemclaw.core"),
+    # The Teams room bridge is a client of the front door's public routes over HTTP: a leaf on the
+    # kernel (config, the HTTP facts), importing neither `api` nor `agent`, so a message cannot
+    # reach the turn by any path but a token the front door validates.
+    ("chemclaw.rooms", "chemclaw.core"),
     ("chemclaw.publish", "chemclaw.ingest"),
     ("chemclaw.durable", "chemclaw.publish"),
     ("chemclaw.cli", "chemclaw.publish"),
@@ -411,6 +415,11 @@ _ALLOWED_MODULE_EDGES: set[Edge] = {
 # `_ALLOWED_MODULE_EDGES`. Exactly one originates in `chemclaw.core` (the connector registry);
 # `test_core_has_one_lazy_exception_and_the_dict_says_which` holds that.
 _ALLOWED_LAZY_EDGES: dict[Edge, str] = {
+    ("chemclaw.api", "chemclaw.ingest"): (
+        "`access_check` asks the data-source registry which sources exist, once at startup, to "
+        "refuse an access policy naming one that does not. Lazy because the front door otherwise "
+        "never imports the ingest package"
+    ),
     ("chemclaw.hypotheses", "chemclaw.core"): (
         "`dispatch.structure_of` validates a subject's SMILES with `core.chem`, which imports "
         "RDKit. Lazy rather than module-scope because `hypotheses` is imported inside Temporal's "
@@ -534,7 +543,8 @@ import sys
 
 target = sys.argv[1]
 forbidden = sys.argv[2].split(",") if sys.argv[2] else []
-importlib.import_module(target)
+for name in target.split(","):
+    importlib.import_module(name)
 leaked = {
     f: sorted(name for name in sys.modules if name == f or name.startswith(f + "."))
     for f in forbidden
@@ -557,20 +567,38 @@ def _assert_no_forbidden_transitive_import(module: str, forbidden: list[str]) ->
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("module", _CORE_MODULES)
-def test_the_kernel_imports_no_sibling(module: str) -> None:
+def _assert_none_imports_forbidden(modules: list[str], forbidden: list[str]) -> None:
+    """Import all `modules` in one fresh interpreter; on a leak, find the module that caused it.
+
+    Equivalent to one interpreter per module when nothing leaks (the union of their imports is
+    clean, so each one's is), at one process instead of one per module.
+    """
+    assert modules, "no modules derived from disk; this check would assert nothing"
+    together = subprocess.run(
+        [sys.executable, "-c", _CHECK, ",".join(modules), ",".join(forbidden)],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if together.returncode == 0:
+        return
+    for module in modules:
+        _assert_no_forbidden_transitive_import(module, forbidden)
+    raise AssertionError(together.stderr)
+
+
+def test_the_kernel_imports_no_sibling() -> None:
     """`chemclaw.core` is what everything builds on, so nothing it imports may reach back up.
 
-    One subprocess per core module (derived from disk), each checked against every other top-level
-    package at once, `chemclaw.cli` included.
+    Every core module (derived from disk) is checked against every other top-level package,
+    `chemclaw.cli` included.
     """
-    _assert_no_forbidden_transitive_import(module, _CORE_FORBIDDEN_SIBLINGS)
+    _assert_none_imports_forbidden(_CORE_MODULES, _CORE_FORBIDDEN_SIBLINGS)
 
 
-@pytest.mark.parametrize("module", _RETRIEVAL_MODULES)
-def test_retrieval_does_not_import_orchestration(module: str) -> None:
-    """A retrieval module in a clean interpreter pulls in nothing from `chemclaw.agent`."""
-    _assert_no_forbidden_transitive_import(module, _RETRIEVAL_FORBIDDEN)
+def test_retrieval_does_not_import_orchestration() -> None:
+    """No retrieval module, in a clean interpreter, pulls in anything from `chemclaw.agent`."""
+    _assert_none_imports_forbidden(_RETRIEVAL_MODULES, _RETRIEVAL_FORBIDDEN)
 
 
 def test_the_connector_job_wrapper_imports_no_connector() -> None:
