@@ -20,7 +20,7 @@ services:
       POSTGRES_PASSWORD: chemclaw
       POSTGRES_DB: chemclaw
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -44,7 +44,7 @@ services:
       POSTGRES_PWD: chemclaw
       POSTGRES_SEEDS: postgres
     ports:
-      - "7233:7233"  # frontend gRPC — matches CHEMCLAW_TEMPORAL_ADDRESS
+      - "127.0.0.1:7233:7233"  # frontend gRPC — matches CHEMCLAW_TEMPORAL_ADDRESS
 
   temporal-ui:
     # Web UI to watch workflows/event history — the primary way we verify
@@ -55,7 +55,7 @@ services:
     environment:
       TEMPORAL_ADDRESS: temporal:7233
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
 
 volumes:
   postgres-data:
