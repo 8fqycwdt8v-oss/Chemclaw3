@@ -412,6 +412,23 @@ for name, (_bundle, manifest) in sorted(discovered().items()):
 PY
 }
 
+# Put `crest` and `xtb` on the PATH of a fleet server the lane is about to start.
+#
+# The calc server shells out to both (`search_conformer_ensemble` and the three other CREST searches
+# refuse without the binary), and the image ships them from conda-forge, which has no PyPI
+# equivalent. A host without them on its PATH names the directory that holds them in
+# `CHEMCLAW_LIVE_SAMPLING_BIN` (a micromamba prefix's `bin/` works on macOS arm64). `xtb`'s own
+# engine is pinned to `tblite` as in the image, because `auto` would switch to the binary the moment
+# it is on the PATH and re-key every cached calculation. Run inside the server's subshell, so
+# nothing leaks into the lane's own environment.
+sampling_tools_on_path() {
+  [ -n "${CHEMCLAW_LIVE_SAMPLING_BIN:-}" ] || return 0
+  [ -x "$CHEMCLAW_LIVE_SAMPLING_BIN/crest" ] \
+    || die "CHEMCLAW_LIVE_SAMPLING_BIN=$CHEMCLAW_LIVE_SAMPLING_BIN holds no executable crest"
+  export PATH="$CHEMCLAW_LIVE_SAMPLING_BIN:$PATH"
+  export CHEMCLAW_XTB_ENGINE="${CHEMCLAW_XTB_ENGINE:-tblite}"
+}
+
 start_fleet_bundles() {
   local python="$1" fleet_python="$2"
 
@@ -449,7 +466,7 @@ bundles that $MCP_REPO/manifests does not publish. Is CHEMCLAW_MCP_REPO the righ
 This lane owns every fleet bundle this repository declares an endpoint for; the four-repo lane
 reaches them by calling this script, so nothing should be starting them twice. Stop the other server, or run \`make live-e2e-full-stack\`."
     fi
-    ( cd "$MCP_REPO" && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
+    ( cd "$MCP_REPO" && sampling_tools_on_path && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
         --host 127.0.0.1 --port "$port" )
     wait_for "$name" "http://127.0.0.1:$port/healthz"
     CHEMCLAW_CONNECTOR_URLS="$("$python" - "$CHEMCLAW_CONNECTOR_URLS" "$name" "$port" <<'PY'
@@ -535,7 +552,7 @@ This lane owns the $name backend; the four-repo lane reaches it by calling this 
 should be starting it twice. Stop the other server, or run \`make live-e2e-full-stack\`."
   fi
 
-  ( cd "$MCP_REPO" && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
+  ( cd "$MCP_REPO" && sampling_tools_on_path && start "$name" "$fleet_python" -m "uvicorn" "chemclaw_mcp_$name.app:app" \
       --host 127.0.0.1 --port "$port" )
   wait_for "$name" "http://127.0.0.1:$port/healthz"
 }
@@ -664,11 +681,32 @@ sys.exit(asyncio.run(main()))
 PY
 }
 
+# Does Postgres answer on the lane's port? The host's `pg_isready` when it has one. A Mac that runs
+# only Docker's Postgres has no libpq client tools, so the port must accept a connection *and* the
+# compose container's own `pg_isready` must say ready; the port check keeps a stopped lane from
+# passing on a container that answers on some other port.
+postgres_answering() {
+  local port="${CHEMCLAW_LIVE_PGPORT:-5432}" id
+  if command -v pg_isready >/dev/null 2>&1; then
+    pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1
+    return
+  fi
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || return 1
+  command -v docker >/dev/null 2>&1 || return 1
+  id="$(docker compose -f "$REPO_ROOT/infra/docker-compose.yml" ps -q postgres 2>/dev/null)" || return 1
+  [ -n "$id" ] && docker exec "$id" pg_isready -U chemclaw >/dev/null 2>&1
+}
+
+# What `up` needs before it starts anything; `restart` asks it too, before its kill.
+lane_preconditions() {
+  command -v uv >/dev/null 2>&1 || die "uv not found"
+  postgres_answering \
+    || die "postgres is not up on 127.0.0.1:${CHEMCLAW_LIVE_PGPORT:-5432} — run infra/live/bootstrap.sh first"
+}
+
 up() {
   mkdir -p "$RUN_DIR"
-  command -v uv >/dev/null 2>&1 || die "uv not found"
-  pg_isready -h 127.0.0.1 -p "${CHEMCLAW_LIVE_PGPORT:-5432}" >/dev/null 2>&1 \
-    || die "postgres is not up — run infra/live/bootstrap.sh first"
+  lane_preconditions
 
   local python
   python="$(python_bin)"
@@ -937,6 +975,7 @@ this checkout, or set CHEMCLAW_MCP_REPO. Nothing has been killed."
 could not bring it back after the kill. Nothing has been killed.
 $(printf '%s' "$settings_error" | tail -4)"
   fi
+  ( lane_preconditions ) || die "refusing to restart $name: \`up\` could not bring it back after the kill. Nothing has been killed."
   local pid
   pid="$(cat "$pidfile")"
   # SIGKILL, not SIGTERM: a restart check that let the process drain first would be testing a

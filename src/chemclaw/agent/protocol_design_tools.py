@@ -322,8 +322,9 @@ async def uncited_precedent(design: ExperimentDesign) -> list[UncitedPrecedent]:
     The same seam shape as `recorded_failures`, for `precedent_consulted`. It offers and never
     cites: writing hits into `design.evidence` would let `evidence_present` pass on an ungrounded
     design. Already-cited hits are dropped by comparing in the citation's own spelling
-    (`external_record_ref`), and so are runs no structure search may serve (withdrawn, or amended to
-    citation-only). Never raises; failures are counted through `degraded()`.
+    (`external_record_ref`), and so are runs a citation could not stand on: withdrawn, amended to
+    citation-only, or with no record yet (`servable`, the rule `similar_reactions` and the
+    retriever share). Never raises; failures are counted through `degraded()`.
     """
     reaction = design.request.reaction_smiles.strip()
     if not reaction:
@@ -331,9 +332,10 @@ async def uncited_precedent(design: ExperimentDesign) -> list[UncitedPrecedent]:
     cited = {external_record_ref(ref.ref)[1] for ref in design.evidence if ref.ref}
     try:
         search = await find_similar_reactions(default_reaction_store(), reaction)
-        # The index holds a fingerprint the app role cannot delete; whether its run may be offered
-        # at all is the record's to say, as in `similar_reactions`.
-        withheld = await default_record_store().structurally_withheld(
+        # The index holds a fingerprint the app role cannot delete, and one whose record has not
+        # landed; whether its run may be offered at all is the record's to say, as in
+        # `similar_reactions`.
+        servable = await default_record_store().servable(
             [(hit.source, hit.id) for hit in search.hits]
         )
     except Exception as exc:
@@ -352,7 +354,7 @@ async def uncited_precedent(design: ExperimentDesign) -> list[UncitedPrecedent]:
         return [
             UncitedPrecedent(id=hit.id, similarity=hit.similarity, label=hit.label)
             for hit in search.hits
-            if hit.id not in cited and (hit.source, hit.id) not in withheld
+            if hit.id not in cited and (hit.source, hit.id) in servable
         ]
     except ValidationError as exc:
         degraded(

@@ -74,5 +74,5 @@ with both numbers and the method.
   adding a third `package-ecosystem` with neither fails it.
 - `tests/test_deploy_chart.py::test_every_action_is_pinned_to_a_commit_not_a_tag` — the bound that
   is real for that ecosystem.
-- `tests/test_deploy_chart.py::test_the_dependency_audit_gates_every_branch_push_and_the_local_gate`
+- `tests/test_deploy_chart.py::test_the_dependency_audit_gates_every_pull_request_and_the_local_gate`
   — the half that is a gate, unchanged.

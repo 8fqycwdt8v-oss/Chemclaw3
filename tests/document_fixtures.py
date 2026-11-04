@@ -147,3 +147,17 @@ def _highly_compressible_xlsx_bytes(rows: int = 20_000) -> bytes:
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()
+
+
+def _image_bytes(image_format: str, width: int = 64, height: int = 48) -> bytes:
+    """A PNG or JPEG of `width` x `height` pixels, written by Pillow.
+
+    A gradient rather than a flat fill, so two sizes or formats never share their bytes.
+    """
+    from PIL import Image
+
+    picture = Image.new("RGB", (width, height))
+    picture.putdata([(x * 4 % 256, y * 4 % 256, 128) for y in range(height) for x in range(width)])
+    buffer = io.BytesIO()
+    picture.save(buffer, format=image_format)
+    return buffer.getvalue()

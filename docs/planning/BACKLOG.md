@@ -13,63 +13,51 @@ Provenance for older rows: `docs/archive/findings-2026-08.md` and git history.
 
 ## Open
 
+### CI speed
+
+- [ ] **Refresh `tests/impact_map.json` on a schedule** [S] — the pull-request selector (`tests/impact.py`) falls back to the whole tier once the map is older than 14 days, so an unrefreshed map silently returns every pull request to the slow path. Today the map is rebuilt by hand (`make up db-migrate`, then `make impact-map`, commit the file); a weekly Actions job that opens the refresh pull request needs a Gitea token with write access. Trigger: the first week a `test-impact` run reports FULL because the map aged out.
+
 ### Untrusted input and privileged surfaces
 
-- [ ] **A cached BO campaign holds ~40 KiB per round in the SDK core, so the worker cache bound does not cover `bo`** [M] — not a leak (cache at 1: 120–200 KiB live per run); cached: 620 / 1416 / 2916 KiB at
-  10 / 30 / 60 rounds, under 250 KiB of it Python; owner call between options in PR #680 (history by reference, rounds per run, a bo cache ceiling); `connectors/bo/workflows.py`, `tests/test_workers.py`.
+- [ ] **Pass a BO campaign's round history to its activities by reference** [M] — `propose_next`/`record_campaign_run` take the whole history, so a cached run costs ~284 + 31.5 R + 0.21 R² KiB in the SDK core;
+  by-reference removes the R² term, with a versioned rollout for in-flight runs. Not now: `connectors.bo.maxCachedWorkflows` bounds it (D-2026-10-24-a-cached-bo-campaign-grows-with-its-rounds-in-the-sdk-core). Trigger: `bo_max_rounds`/`bo_max_evaluations` raised, or a 30-round campaign evicted in production; `tests/test_workers.py::test_the_bo_workers_cache_fits_the_memory_a_campaign_costs_it`.
 
 ### Answers that are wrong without saying so
 
-- [ ] **`similar_reactions` and the design precedent check still serve a fingerprint hit with no record** [S] — the retriever now passes only servable records, but the tool keeps "unindexed is not withdrawn",
-  so a hit `expand_note` refuses is still cited; owner call whether one rule holds; `connectors/rxnfp/server/tools.py::similar_reactions`, `agent/protocol_design_tools.py::uncited_precedent`.
-- [ ] **A salt dissolved in one organic solvent standardizes to the solvent** [S] — `[Li+].[AlH4-].C1CCOC1` and `[Na+].[H-].C1CCOC1` share THF's
-  `compound_id`, `[Na+].[BH4-].CO` methanol's: ions that balance each other are stripped as the solvent's counterions; needs an owner decision on the strip rule, `core/chem.py::standardize`.
-- [ ] **Tool-utility results used a control arm that also swaps the prompt** [M] — re-run `make live-ab` / `make live-benchmark`
-  with `data/evals/profiles/tools-removed.yaml` as baseline (needs gateway credit); `cli/live_probes.py::_AB_BASELINE_PROFILE`.
 - [ ] **`hybrid` ranks better than `graph` with a real embedder, but 21 probes cannot flip the default** [M] — `make retrieval-arms` on `nomic-embed-text`
   (`D-2026-10-24-an-orthogonal-dense-leg-ranks-better-and-does-not-yet-change-the-default`) shows equal recall and a better mean rank; grow the labelled gold set to 100 pairs over 40 probes, or fix a deployment embedder, then re-run and flip under that ADR's option 3.
+- [ ] **Raise the probe judge's output ceiling default from 4096 to 16384** [S] — measured on `deepseek-v4-flash`: 4096 left 9 of 40 verdicts ungraded because a reasoning judge's thinking counts against it, 16384 left none;
+  until then set `CHEMCLAW_LIVE_PROBE_JUDGE_MAX_TOKENS=16384`; change `core/config/evals.py::live_probe_judge_max_tokens` and the documented default in `.env.example` together (`tests/test_config.py`).
+- [ ] **A turn can end on an empty model reply, with no tool called at all** [M] — `deepseek-v4-flash` via OpenRouter: 8 of 80 probe turns ended `empty_answer` (2 with zero tool calls after 30 s); find whether the reply is reasoning-only or truncated, then decide on one bounded retry;
+  `api/runner.py::_empty_answer_event`, `make live-probes`.
+- [ ] **Questions no tool can serve still get invented specifics** [M] — probe bucket C, judged by a separate model: the cheap model fabricated in 4 and 6 of 9 (HPLC gradients, MS intensities, particle-size limits); the verifier marks them but they ship;
+  re-run on the model production will use before deciding anything; `agent/verifier.py`, `cli/live_probes.py`.
 
 ### Operating it
 
+
 - [ ] **Backend RPC is built but off: `calc_transport` defaults to `mcp`** [M] — flip after the in-cluster `make bench-backend-rpc` (cache-hit p50 ≤ 10 ms), a cluster run on `rpc` that proves no hop with a shorter idle or read timeout (mesh sidecar, load balancer, ingress at 60 s) cuts a long call, and a decision on `/rpc` having no `cancel_on_timeout` counterpart; then delete the MCP path for backends:
   `core/mcp_session.py` (`open_session`, `cancel_on_timeout`, `short_connect_client`, `invoke`), `connectors/calc/remote.py::_open_transport`, `ingest/labels/labeller.py::_open_transport`, `core/backend_rpc.py::BackendSession`, the `calc_transport` setting and `tests/test_backend_rpc_fleet.py`'s MCP arms.
-- [ ] **A NaN or infinity is refused in a request but not in an answer over `/rpc`** [S] — `/rpc` returns such a float as null while MCP's text carries it; fleet contract decision (reject in the tool or declare null), then pin in `tests/test_backend_rpc_fleet.py`;
-  `core/backend_rpc.py::RpcSession.invoke`, `tests/test_backend_rpc.py::test_the_client_passes_an_answer_through_as_the_server_serialized_it`.
 - [ ] **A note written in one activity is unseen by a later one on another worker pod until the sync** [M] — each pod commits into its own
   clone; no shipped workflow reads its own write, so drive one first; `kg/git_writer.py`, `durable/template_activities.py::run_agent_step`.
 - [ ] **The drill's `kg-validate` still reads a notes directory, not the Postgres store** [S] — the `kg_*` tables are restored and counted, but their notes are not what is validated until W4.10;
   `src/chemclaw/cli/restore_drill.py::kg_checks`, `src/chemclaw/core/restore_check.py::load_knowledge_rows`.
 - [ ] **A helper's report carries no "derived from untrusted reading" marking** [M] — first measure whether injected instructions
   propagate (`make live-delegation`); `D-2026-08-29-a-helpers-report-is-model-prose-in-its-callers-thread`.
-- [ ] **A cancelled job is sometimes recorded twice, `failed` then `cancelled`** [S] — twice on CI runners, never in 85 local runs;
-  the assertion now names each record's job and reason, so read the next failure; `durable/connector_job.py::ConnectorJobWorkflow.run`.
-- [ ] **`make live-turn-cost` reads WORSE on a clean tree against its recorded case** [S] — 998,772 measured (128 tools, mock gateway) vs 900,198
-  recorded, exit 1, nothing absent; re-record (`ARGS=--emit`) once the 11% prefix growth is accepted, or find it.
+- [ ] **`make live-turn-cost`'s recorded case predates its surface check** [S] — one workload read 0.90 (recorded), 1.00 (a clean boot, 128 tools) and 1.29 (14 connectors,
+  eval profiles); re-record (`ARGS=--emit`) on the Linux lane `make live-up` builds, pyexec included, so the case names its surface; `cli/live_turn_cost.py`.
 
 ### Where the field moved past us
 
 - [ ] **Tool schemas are 72% description** [M] — whether shorter `Args:`/`Returns:` still route correctly is a `make live-ab`
   question; `D-2026-09-14-a-docstring-is-a-prompt-and-a-comment-is-not`.
-- [ ] **The default prompt names `find_past_jobs` but never `find_calculations`** [S] — the molecule-level "already computed" read is named only in the `evidence`/`computation` profiles;
-  add it to the research-loop block behind a `make live-ab` arm; `agent/chemclaw_agent.py::_INSTRUCTION_BLOCKS`.
-- [ ] **`fetch_artifact` refuses every artifact this release stores and is still bound** [S] — kept only for older notes' `artifact_refs`; unbind it from the `computation`/`evidence`
-  profiles, or bind it only when a text artifact exists, behind a live eval; `connectors/calc/server/tools.py::fetch_artifact`.
-- [ ] **A chat-room connector over a shared session** [M] — owner call between a Teams bridge on each sender's
-  own token and declining (proposal PR #640); the queue/stream UI shipped in `Chemclaw3_ui`.
 - [ ] **Profile routing is not compared on answers** [M] — the corpus exists (`data/evals/routing/profile-routing.yaml`, checked offline by `tests/test_routing_corpus.py`);
   run each case under its `worded_like`, its `needs` and the default agent against a live model and grade on `direction`; a router only after (`D-2026-08-15` deleted automatic routing).
-- [ ] **Five upstream reports are open; pin each fix as it lands** [S] — deepagents#7236, #7237, langchain#41449, #41450 (filed) and langgraph#9267 (another reporter); status per draft in
-  `docs/planning/upstream-issues/`; `core/graph_durability.py::ignoring_inherited_durability`, `agent/compaction.py::OffLoopContextEditing`.
+- [ ] **Four upstream reports need re-filing by hand; pin each fix as it lands** [S] — deepagents#7236, #7237, langchain#41449, #41450 were closed by a triage bot that refuses
+  API-filed issues (use the issue template); langgraph#9267 (another reporter) is open; drafts in `docs/planning/upstream-issues/`; `core/graph_durability.py`, `agent/compaction.py`.
 
 ### Knowledge and records
 
-- [ ] **A citation-only record is pointed to by a facet answer, never counted in it** [M] — owner call: is a facet on a drawn species the
-  structure search `D-2026-09-27-a-reaction-without-a-structure-is-citable-not-searchable` excludes? If not, a label row with no derivation (`ingest/labels/record.py::record_phase`) and its verdict and skill text behind a live eval.
-
-- [ ] **A tool composite whose enqueue failed can never be republished** [M] — `ThermochemistryResult`/`LogdResult` have no cache row and no job record, so no backfill walk finds them;
-  give them a durable record and a walk, or declare the loss; `publish/hooks.py::publish_tool_result`, `connectors/results/workflows.py::_walk`.
-- [ ] **A sink cannot tell a superseded-epoch calculation from a current one** [M] — the backfill skips superseded rows, but one published live before an epoch bump stays beside
-  its successor, both `status = 'valid'`; carry the epoch on `ResultRecord` (a contract and DDL change) or mark the old row superseded; `publish/record.py::ResultRecord`.
 
 ### Everything else
 
@@ -124,7 +112,7 @@ Standings derived at `temporalio` 1.31.0, `langchain` 1.3.15, `langgraph` 1.2.11
 - **A cancellation lost while waiting for a pooled connection** — `psycopg_pool` still uses `asyncio.wait_for` · *Revisit:* a pool release without it, or Python ≥ 3.12.
 - **`mcp` 2.x** — a deliberate two-repo migration, not a bump · *Revisit:* a decision to pay for it; re-run `tests/test_connector_transport.py` and `tests/test_connector_identity.py`.
 - **Front door on `stream_events(version="v3")`** — built, measured, reverted: usage per block is lost · *Revisit:* upstream emits usage per content block or the raw stream.
-- **Prompt-cache control on the production provider** (REV-9) — `langchain_openai` exposes no `cache_control` · *Revisit:* upstream exposes it; first read `chemclaw_cache_read_tokens_total`.
+- **Prompt-cache control on a deployment's gateway** (REV-9) — the live lane caches at its own gateway (`D-2026-10-24-the-live-lane-caches-through-a-local-gateway`); a deployment's gateway must inject `cache_control` itself, and `langchain_openai` sends none · *Revisit:* a deployment names its gateway; first read `chemclaw_cache_read_tokens_total`.
 - **Delta representation for the checkpointer's `messages` channel** — writes are quadratic in thread length · *Revisit:* `DeltaChannel` leaves beta, or WAL/replication lag is attributed to it.
 - **`/readyz` cannot bound a Postgres that accepts and stops answering** — psycopg's cancel re-wait is unbounded · *Revisit:* psycopg bounds `AsyncConnection.wait`'s re-wait.
 
@@ -172,7 +160,7 @@ Standings derived at `temporalio` 1.31.0, `langchain` 1.3.15, `langgraph` 1.2.11
 - **A site-supplied compound identifier on a published result** — no joining system named · *Revisit:* a result sink has a live target.
 - **Tabular foundation model** (TabPFN/TabICL) — BoFire answers "which next" · *Revisit:* few-shot trend prediction over tables is needed; check licence.
 - **Generic-document OCR** — structured formats are covered · *Revisit:* `skipped_scan` is material and a machine-read citation marker is decided.
-- **Hand-drawn structures and spectra images** — unsolved accuracy · *Revisit:* review-grade OCR-for-structures, or a correction surface.
+- **Spectra images** — unsolved accuracy; a picture of one structure is read by the fleet's `ocsr` server (`D-2026-11-01-an-image-upload-keeps-its-bytes-for-the-structure-reader`) · *Revisit:* a reader for spectra, or a correction surface.
 - **Legacy binary Office** (`.doc`, `.xls`, `.ppt`, `.msg`) — no offline reader · *Revisit:* `make share-estimate` shows a material count.
 - **Mass balance beyond element subsumption** — exports lack coefficients and masses · *Revisit:* an export carries either.
 - **Universal ingest abstraction** — every source fits `ElnAdapter` · *Revisit:* a cursored source that does not.

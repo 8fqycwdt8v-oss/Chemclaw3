@@ -42,6 +42,7 @@ from chemclaw.ingest.documents.parse import (
     parse_document,
 )
 from tests.egress_probe import egress_posture
+from tests.emulation import skip_under_rosetta
 from tests.test_document_formats import _blank_pdf_bytes  # type: ignore[attr-defined]
 
 # A CSV whose parse clearly outlasts the wedge test's deadline and costs nothing to build. Wide rows
@@ -431,6 +432,7 @@ def _declared_expansion(raw: bytes) -> int:
         return sum(item.file_size for item in archive.infolist())
 
 
+@skip_under_rosetta
 def test_a_legal_upload_cannot_spend_more_than_the_parse_budget_declares() -> None:
     """A legal upload cannot spend more than the parse budget declares.
 
@@ -517,6 +519,7 @@ def _markup_heavy_docx(paragraphs: int, runs: int) -> bytes:
     return buffer.getvalue()
 
 
+@skip_under_rosetta
 def test_a_document_stopped_by_the_budget_says_so_even_when_a_c_parser_reported_it() -> None:
     """A `.docx` stopped by the budget gets the memory refusal even when lxml reported it.
 
@@ -601,6 +604,7 @@ def _markup_heavy_pptx(slides: int, runs: int) -> bytes:
     return buffer.getvalue()
 
 
+@skip_under_rosetta
 def test_a_deck_stopped_by_the_budget_earns_the_same_named_refusal_a_document_does() -> None:
     """A `.pptx` stopped by the budget earns the same named refusal a `.docx` does.
 

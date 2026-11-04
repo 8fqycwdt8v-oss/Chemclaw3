@@ -164,16 +164,9 @@ _SELECT_RETRACTED = (
     "WHERE reaction_id = ANY(%s) AND retracted_at IS NOT NULL"
 )
 
-# Which of a page of candidate ids no structure search may serve: withdrawn, or citation-only
-# (`110`). A citation-only row has a fingerprint only if amended from structured, and the app role
-# cannot delete that stale fingerprint row.
-_SELECT_WITHHELD = (
-    "SELECT ingest_source, reaction_id FROM reaction_records "
-    "WHERE reaction_id = ANY(%s) AND (retracted_at IS NOT NULL OR tier <> 'structured')"
-)
-
-# Which of a page of candidate ids a structure search may serve: held, structured and current. The
-# complement of `_SELECT_WITHHELD` plus the ids with no row at all.
+# Which of a page of candidate ids a structure search may serve: held, structured and current. A
+# citation-only row has a fingerprint only if amended from structured, and the app role cannot
+# delete that stale fingerprint row; an id with no row is not served either.
 _SELECT_SERVABLE = (
     "SELECT ingest_source, reaction_id FROM reaction_records "
     "WHERE reaction_id = ANY(%s) AND retracted_at IS NULL AND tier = 'structured'"
@@ -368,20 +361,12 @@ class ReactionRecordStore(Protocol):
         """
         ...
 
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` no structure search may serve: withdrawn, or citation-only.
-
-        `retracted` plus one clause, covering an entry amended from structured to citation-only
-        whose old fingerprint row cannot be deleted. `retracted` stays separate because the sync
-        asks only about withdrawal. An empty source matches any.
-        """
-        ...
-
     async def servable(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         """Which of `refs` a cited structure hit may stand on: held, structured and not withdrawn.
 
-        Unlike `structurally_withheld`, a ref with no record is not servable: evidence citing it
-        would name a `reaction-` id `expand_note` refuses. An empty source matches any.
+        A ref with no record is not servable, nor a withdrawn or citation-only one: a citation of it
+        would name a `reaction-` id `expand_note` refuses or a run no structure search may serve.
+        An empty source matches any.
         """
         ...
 
@@ -456,15 +441,6 @@ class InMemoryReactionRecordStore:
             key for key, record in self._records.items() if record.retracted_at is not None
         }
         return _pair_off(refs, withdrawn)
-
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` are withdrawn or citation-only; an empty source matches any."""
-        withheld = {
-            key
-            for key, record in self._records.items()
-            if record.retracted_at is not None or record.tier is not RecordTier.STRUCTURED
-        }
-        return _pair_off(refs, withheld)
 
     async def servable(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         """Which of `refs` are held, structured and current; an empty source matches any."""
@@ -622,20 +598,6 @@ class PostgresReactionRecordStore:
         async with self._connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(_SELECT_RETRACTED, ([reaction_id for _, reaction_id in refs],))
-                rows = await cur.fetchall()
-        return _pair_off(refs, {(row[0], row[1]) for row in rows})
-
-    async def structurally_withheld(self, refs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Which of `refs` are withdrawn or citation-only; an empty source matches any.
-
-        One statement over the page, paired off in Python as in `retracted`; both conditions are
-        rare.
-        """
-        if not refs:
-            return set()
-        async with self._connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(_SELECT_WITHHELD, ([reaction_id for _, reaction_id in refs],))
                 rows = await cur.fetchall()
         return _pair_off(refs, {(row[0], row[1]) for row in rows})
 

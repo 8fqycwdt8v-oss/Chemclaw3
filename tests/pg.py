@@ -13,7 +13,7 @@ import random
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
 import psycopg
@@ -40,6 +40,58 @@ def schema_dsn(dsn: str, schema: str = TEST_SCHEMA) -> str:
     """
     separator = "&" if "?" in dsn else "?"
     return f"{dsn}{separator}options={quote(f'-c search_path={schema},public')}"
+
+
+def database_dsn(dsn: str, database: str) -> str:
+    """Return a URL-form `dsn` naming `database` instead; any other form is returned unchanged."""
+    parts = urlsplit(dsn)
+    if parts.scheme not in {"postgres", "postgresql"}:
+        return dsn
+    return urlunsplit(parts._replace(path=f"/{database}"))
+
+
+def worker_database(dsn: str, worker: str) -> str:
+    """The database an xdist worker owns: the configured one, suffixed with the worker id."""
+    configured = urlsplit(dsn).path.lstrip("/") or "postgres"
+    return f"{configured}_{worker}"[:63]
+
+
+#: Extensions `infra/sql` creates (`CREATE EXTENSION IF NOT EXISTS ...`); see `ensure_database`.
+_MIGRATION_EXTENSIONS = ("vector", "pg_trgm")
+
+#: How often a worker retries copying the template while another session is connected to it.
+_TEMPLATE_ATTEMPTS = 60
+
+
+async def ensure_database(base_dsn: str, database: str) -> None:
+    """Create `database` as a copy of the configured (migrated) one, if it does not exist yet.
+
+    One database per xdist worker keeps everything a test creates by a fixed name (a schema, a
+    table in `public`, an extension) out of every other worker's way; roles stay server-wide. A
+    copy (`TEMPLATE`), because `make db-migrate` leaves functions, extensions and tables in the
+    configured database's `public` that tests rely on (`chemclaw_apply_tenancy`, pgvector's
+    operator classes). Postgres refuses the copy while anything else is connected to the template,
+    so it is retried from the maintenance database; an empty database with the extensions in
+    `public` is the fallback.
+    """
+    template = urlsplit(base_dsn).path.lstrip("/") or "postgres"
+    maintenance = database_dsn(base_dsn, "postgres")
+    async with await psycopg.AsyncConnection.connect(maintenance, autocommit=True) as conn:
+        cursor = await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,))
+        if await cursor.fetchone() is not None:
+            return
+        for attempt in range(_TEMPLATE_ATTEMPTS):
+            try:
+                await conn.execute(f'CREATE DATABASE "{database}" TEMPLATE "{template}"')
+                return
+            except psycopg.errors.ObjectInUse:
+                await asyncio.sleep(0.2 + random.random() * min(2.0, 0.2 * (attempt + 1)))
+        await conn.execute(f'CREATE DATABASE "{database}"')
+    async with await psycopg.AsyncConnection.connect(
+        database_dsn(base_dsn, database), autocommit=True
+    ) as conn:
+        for extension in _MIGRATION_EXTENSIONS:
+            await conn.execute(f"CREATE EXTENSION IF NOT EXISTS {extension} SCHEMA public")
 
 
 async def create_test_schema(base_dsn: str, schema: str = TEST_SCHEMA) -> None:

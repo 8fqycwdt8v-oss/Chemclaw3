@@ -470,6 +470,20 @@ async def _worst_tick_gap(
     return elapsed, max(gaps)
 
 
+#: Twice the wildcards of `_UNMATCHABLE`, still inside the 500-character query bound.
+_UNMATCHABLE_HEAVY = "~".join(["[*]"] * 96) + "~[#15]"
+
+
+async def _verify_twice(molecules: CorpusMolecules) -> None:
+    """Two full verifies of the corpus: enough work that a frozen loop could not hide in it.
+
+    One verify of `_UNMATCHABLE` took 0.22 s on the native arm64 CI runner, under the 0.25 s the
+    test needs to say anything, so the window holds about four times that work.
+    """
+    for _ in range(2):
+        await molecules.containing(_UNMATCHABLE_HEAVY, 5000)
+
+
 async def test_the_substructure_verify_does_not_freeze_the_event_loop() -> None:
     """The substructure verify does not freeze the event loop.
 
@@ -481,7 +495,7 @@ async def test_the_substructure_verify_does_not_freeze_the_event_loop() -> None:
     molecules = CorpusMolecules()
     await molecules.add_many(_CHAIN_CORPUS)
     try:
-        elapsed, worst = await _worst_tick_gap(molecules.containing(_UNMATCHABLE, 5000))
+        elapsed, worst = await _worst_tick_gap(_verify_twice(molecules))
     finally:
         await _drop_corpus_molecules(_CHAIN_CORPUS)
     # The verify really did run inside the measured window: without this the gap assertion

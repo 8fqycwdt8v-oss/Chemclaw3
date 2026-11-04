@@ -792,6 +792,11 @@ obligations as the three above — host, port, bearer (`CHEMCLAW_PROPS_TOKEN`,
 `CHEMCLAW_SUITABILITY_TOKEN`) — plus a fourth that the other three do not have: it costs prefix on
 **every** model call, not only on the calls that use it, so enable the ones a site's chemists
 actually ask for rather than the set.
+A sixth, `chembl` (compound identity and aggregated bioactivity from a CC BY-SA 3.0 subset of ChEMBL),
+is declared and off on the same terms with `CHEMCLAW_CHEMBL_TOKEN`; which data tier its image carries
+is in `docs/guides/deployment.md`.
+A seventh, `ocsr` (a picture of one structure read into SMILES), is declared and off on the same
+terms with `CHEMCLAW_OCSR_TOKEN`; its pods need 5 Gi each (`Chemclaw3-mcp:servers/ocsr/README.md`).
 
 **`chem` is declared by the fleet and served elsewhere.** Its capability and its manifest are
 `Chemclaw3-mcp`'s (`servers/chem`), so this release renders no Deployment and no Service for it and dials the address
@@ -2606,6 +2611,7 @@ nothing", not "the database matches this image".
 | 117 | no write — the kind `CHECK` widens again, for `html`. A restored image **cannot open or export** an `html` artefact, nor any revision whose spec binds a value (`$bind`, `rows_from`) — its spec model refuses both — so the listing shows them and every read of their bodies fails | yes — a refusal naming `html`, `$bind` or `rows_from` on every such read. Roll forward, or leave those artefacts unopened until you do |
 | 120 | uploads go back to the pod's memory: a file uploaded before the rollback **cannot be read** by the restored image, and one uploaded during it is visible only on the replica that took it (the affinity gap 120 closed). And since uploads have no foreign key to `session_owners`, the restored image **deletes a session, erases a leaver and forgets an empty session without their uploads** | **no — this one is silent.** Ask chemists to re-attach files they need. After rolling forward, run `DELETE FROM session_attachments a WHERE NOT EXISTS (SELECT 1 FROM session_owners o WHERE o.session_id = a.session_id)` on the session database, then re-run every erasure requested during the rollback window (`(xv)`, *Offboard: erase their data*) so a leaver's uploads to other people's sessions go too |
 | 135 | the restored image never names `reaction_labels.withheld`: it serves a withdrawn or citation-only entry's label row to the facet tools again, as before 135, and never clears the flag, so an entry re-published or amended back to structured during the rollback window stays out of every facet answer until its next amendment | **no — this one is silent.** After rolling forward, re-run 135's `DO` block by hand: it sets and clears every ELN row's flag from its `reaction_records` row |
+| 136 | the restored image never names `session_attachments.image`: it refuses a new picture upload as before 136, lists a picture uploaded earlier as a short document whose text is its one-line description, so `read_attachment` returns that line, and its per-session eviction clears `body` but leaves the picture's bytes on the dropped row until the row's own disposal (session delete, erasure, retention) | **no — this one is silent.** Nothing serves a dropped row's bytes. After rolling forward, `UPDATE session_attachments SET image = NULL WHERE evicted_at IS NOT NULL` on the session database frees them at once |
 
 119 needs no row: it adds a nullable column the restored image never names, and a person's revision written during the window records no introduced figures, which the newer image derives from the revision and its parent exactly as it did before the column existed.
 
@@ -3642,6 +3648,14 @@ python -m chemclaw.cli.backfill_publications              # queue it
 
 Safe to run twice and safe to run live: the outbox's identity index makes a second pass a no-op.
 A chemist can do the same thing as a durable job (`republish_calculations`, the `results` bundle).
+
+**After a `CALCULATION_EPOCH` bump.** A calculation published before the bump stays in the store
+beside its successor (the epoch is inside `params_hash`, so the two have different `calc_ref`s).
+The same backfill, CLI or job, sets `calculation.status = 'superseded'` on every such row whose
+cache entry records the old epoch, by re-delivering the one changed column; a row cached before
+epoch recording (migration 090) is left `valid`. Run it once after the deploy and filter on
+`status = 'valid'`; `--dry-run` prints how many rows it would flag
+(`D-2026-10-28-a-superseded-epoch-row-is-marked-superseded-in-the-sink`).
 
 **Watching it.** Each drain pass (the `result-publish` Schedule, every
 `CHEMCLAW_RESULT_PUBLISH_SCHEDULE_MINUTES`) publishes three gauges per sink:

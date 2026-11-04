@@ -496,6 +496,10 @@ class ResultRecord(BaseModel):
 
     # --- provenance -----------------------------------------------------------------------
     provenance: str = "computed"  # computed | measured | imported
+    # Whether a reader may rely on this calculation. `superseded` is set only by
+    # `publish.backfill.mark_superseded`, on a row cached under an older `CALCULATION_EPOCH`; it is
+    # the `calculation.status` column that already exists, so no DDL moves.
+    status: Literal["valid", "superseded"] = "valid"
     compute_seconds: float | None = None
     computed_at: datetime | None = None
     # The calculations this one rested on, published as edges because staleness propagation walks

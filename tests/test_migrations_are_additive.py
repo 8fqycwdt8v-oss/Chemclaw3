@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -315,12 +316,11 @@ def test_there_are_migrations_to_check() -> None:
     assert len(files) >= 30, f"only {len(files)} migrations found under {_MIGRATIONS}"
 
 
-@pytest.mark.parametrize("path", _migration_files(), ids=lambda p: p.name)
-def test_a_migration_destroys_nothing(path: Path) -> None:
+def _a_migration_destroys_nothing(path: Path) -> None:
     """No migration may drop a table or column, rename, truncate or delete. No exemptions.
 
-    Parametrized per file rather than folded into one assertion so a violation names the migration
-    that introduced it — the message an author needs is "036 drops a column", not "some file does".
+    Every message names the migration, so the loop below reports "036 drops a column", not "some
+    file does".
     """
     found = _DESTROYS_DATA.findall(_sql(path))
     assert not found, (
@@ -332,8 +332,7 @@ def test_a_migration_destroys_nothing(path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("path", _migration_files(), ids=lambda p: p.name)
-def test_a_migration_leaves_the_previous_image_able_to_write(path: Path) -> None:
+def _a_migration_leaves_the_previous_image_able_to_write(path: Path) -> None:
     """A migration leaves the previous image able to write, unless reviewed.
 
     A migration can keep every row and still end the rollback because the previous image's `INSERT`
@@ -601,8 +600,7 @@ def test_every_migration_is_re_runnable() -> None:
     assert not offenders, "migrations must be re-runnable:\n" + "\n".join(offenders)
 
 
-@pytest.mark.parametrize("path", _migration_files(), ids=lambda p: p.name)
-def test_a_re_added_constraint_is_dropped_first(path: Path) -> None:
+def _a_re_added_constraint_is_dropped_first(path: Path) -> None:
     """A re-added constraint is dropped `IF EXISTS` first or guarded.
 
     A constraint has no `IF NOT EXISTS`, and the run is one transaction, so on a restored database
@@ -817,3 +815,29 @@ def test_truncating_history_never_raises_the_number_of_sound_comparisons(tmp_pat
         "backwards: the checks run, compare each migration against a graft-boundary version of "
         "itself, and report success having asked nothing."
     )
+
+
+def _every_migration(check: Callable[[Path], None]) -> None:
+    """Run `check` on every migration and report every failing file at once, each by name."""
+    failures = []
+    for path in _migration_files():
+        try:
+            check(path)
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "\n\n".join(failures)
+
+
+def test_a_migration_destroys_nothing() -> None:
+    """No migration drops, renames, truncates or deletes (see `_a_migration_destroys_nothing`)."""
+    _every_migration(_a_migration_destroys_nothing)
+
+
+def test_a_migration_leaves_the_previous_image_able_to_write() -> None:
+    """Every migration keeps the previous image's writes working, or has a reviewed exemption."""
+    _every_migration(_a_migration_leaves_the_previous_image_able_to_write)
+
+
+def test_a_re_added_constraint_is_dropped_first() -> None:
+    """Every re-added constraint is dropped `IF EXISTS` first, or carries a reviewed recipe."""
+    _every_migration(_a_re_added_constraint_is_dropped_first)

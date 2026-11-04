@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -33,6 +34,11 @@ def _clean_env(**extra: str) -> dict[str, str]:
     """The test process's environment minus every `CHEMCLAW_*`, plus `extra`."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("CHEMCLAW_")}
     return env | extra
+
+
+def _sh(path: object) -> str:
+    """`path` as one shell word: this checkout lives under a directory with spaces in its name."""
+    return shlex.quote(str(path))
 
 
 def _function(script: Path, name: str) -> str:
@@ -80,7 +86,8 @@ def prelude(tmp_path: Path) -> Path:
 def _run_prelude(script: Path, tmp_path: Path, echo: str, **env: str) -> str:
     """Source the prelude with a scratch `CHEMCLAW_LIVE_DIR`, then run `echo`."""
     return _bash(
-        f". {script}\n{echo}\n", _clean_env(CHEMCLAW_LIVE_DIR=str(tmp_path / ".live"), **env)
+        f". {_sh(script)}\n{echo}\n",
+        _clean_env(CHEMCLAW_LIVE_DIR=str(tmp_path / ".live"), **env),
     )
 
 
@@ -167,8 +174,8 @@ def _fleet_names(tmp_path: Path, **env: str) -> list[str]:
         (fleet / "manifests" / name / "connector.yaml").write_text("name: x\n", encoding="utf-8")
     script = (
         f"{_function(_PROCESSES, 'fleet_bundle_names')}"
-        f"REPO_ROOT={REPO_ROOT} MCP_REPO={fleet}\n"
-        f"fleet_bundle_names {sys.executable}\n"
+        f"REPO_ROOT={_sh(REPO_ROOT)} MCP_REPO={_sh(fleet)}\n"
+        f"fleet_bundle_names {_sh(sys.executable)}\n"
     )
     return _bash(script, _clean_env(**env), cwd=REPO_ROOT).split()
 
@@ -199,7 +206,7 @@ def _interactive_names(**env: str) -> list[str]:
     """`processes.sh::interactive_worker_names` against this checkout's own registry."""
     script = (
         f"{_function(_PROCESSES, 'interactive_worker_names')}"
-        f"interactive_worker_names {sys.executable}\n"
+        f"interactive_worker_names {_sh(sys.executable)}\n"
     )
     return _bash(script, _clean_env(**env), cwd=REPO_ROOT).split()
 
@@ -266,9 +273,9 @@ def _wait_for_pollers(tmp_path: Path, address: str, *workers: str, attempts: int
         (run / f"{worker}.pid").write_text(str(os.getpid()), encoding="utf-8")
     script = (
         'die() { echo "$*" >&2; exit 1; }\n'
-        f"RUN_DIR={run} LIVE_DIR={tmp_path} READY_ATTEMPTS={attempts}\n"
+        f"RUN_DIR={_sh(run)} LIVE_DIR={_sh(tmp_path)} READY_ATTEMPTS={attempts}\n"
         f"{_function(_PROCESSES, 'wait_for_pollers')}"
-        f"wait_for_pollers {sys.executable} {' '.join(workers)}\n"
+        f"wait_for_pollers {_sh(sys.executable)} {' '.join(workers)}\n"
     )
     return subprocess.run(
         ["bash", "-c", script],
@@ -405,9 +412,9 @@ def test_wait_for_pollers_reports_a_dead_worker_at_once(tmp_path: Path) -> None:
             (run / "worker-bo.pid").write_text("4194305", encoding="utf-8")
             script = (
                 'die() { echo "$*" >&2; exit 1; }\n'
-                f"RUN_DIR={run} LIVE_DIR={tmp_path} READY_ATTEMPTS=300\n"
+                f"RUN_DIR={_sh(run)} LIVE_DIR={_sh(tmp_path)} READY_ATTEMPTS=300\n"
                 f"{_function(_PROCESSES, 'wait_for_pollers')}"
-                f"wait_for_pollers {sys.executable} worker-bo\n"
+                f"wait_for_pollers {_sh(sys.executable)} worker-bo\n"
             )
             return await asyncio.to_thread(
                 subprocess.run,
@@ -502,7 +509,7 @@ def test_the_persisted_lane_env_round_trips_through_the_reader(
     live = tmp_path / ".live"
     writer = (
         "log() { :; }\n"
-        f"LIVE_DIR={live}\n"
+        f"LIVE_DIR={_sh(live)}\n"
         f"{listed.group(0)}{_function(_UP, 'persist_lane_env')}"
         "persist_lane_env\n"
     )
@@ -590,7 +597,7 @@ def _ensure_note_repo(tmp_path: Path, checkout: Path) -> tuple[Path, Path]:
     clone, bare = tmp_path / ".live/knowledge-repo", tmp_path / ".live/knowledge-origin.git"
     script = (
         "log() { :; }\n"
-        f"REPO_ROOT={checkout} NOTE_REPO_DIR={clone} NOTE_ORIGIN_DIR={bare}\n"
+        f"REPO_ROOT={_sh(checkout)} NOTE_REPO_DIR={_sh(clone)} NOTE_ORIGIN_DIR={_sh(bare)}\n"
         f"{_function(_BOOTSTRAP, 'ensure_note_origin')}{_function(_BOOTSTRAP, 'ensure_note_repo')}"
         "ensure_note_repo\n"
     )
@@ -663,7 +670,7 @@ def test_bootstrap_adopts_services_that_already_answer_instead_of_provisioning(
     stubs, calls = tmp_path / "bin", tmp_path / "calls"
     stubs.mkdir()
     _stub(stubs, "docker", "exit 1")
-    _stub(stubs, "pg_config", f'[ "$1" = --bindir ] && echo {stubs}')
+    _stub(stubs, "pg_config", f'[ "$1" = --bindir ] && echo {_sh(stubs)}')
     _stub(stubs, "pg_isready", "exit 0")
     _stub(
         stubs,
@@ -690,12 +697,144 @@ def test_bootstrap_adopts_services_that_already_answer_instead_of_provisioning(
     assert "adopting" in done.stdout
 
 
+def _compose_stack_up(tmp_path: Path, *, owned: bool) -> tuple[dict[str, str], Path]:
+    """A scratch lane whose `docker` reports a compose stack that already has containers."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    _stub(
+        stubs,
+        "docker",
+        'case "$*" in\n  "info") exit 0 ;;\n  *" ps -aq"*|*" ps -q"*) echo abc123 ;;\n'
+        '  *" up -d"*) echo "compose up" ;;\n  *" exec "*|"exec "*) exit 0 ;;\nesac',
+    )
+    live = tmp_path / ".live"
+    clone = live / "knowledge-repo"
+    clone.mkdir(parents=True)
+    _git("init", "-q", cwd=clone)
+    if owned:
+        (live / "compose-owned").write_text("", encoding="utf-8")
+    git_dir = str(Path(shutil.which("git") or "/usr/bin/git").parent)
+    env = _clean_env(PATH=f"{stubs}:{git_dir}:/usr/bin:/bin", CHEMCLAW_LIVE_DIR=str(live))
+    return env, live / "compose-owned"
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="runs the non-root path")
+def test_a_retried_up_keeps_the_marker_of_a_stack_the_lane_created(tmp_path: Path) -> None:
+    """A first `up` that failed after the containers existed must not turn into an adoption.
+
+    The storm's Postgres-bounce and broker-outage checks refuse a stack the lane "adopted".
+    """
+    env, marker = _compose_stack_up(tmp_path, owned=True)
+    done = subprocess.run(
+        ["bash", str(_BOOTSTRAP), "up"], capture_output=True, text=True, env=env, check=False
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert marker.exists(), "the retry stripped the ownership marker"
+    assert "resuming" in done.stdout
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="runs the non-root path")
+def test_up_still_adopts_a_stack_it_did_not_create(tmp_path: Path) -> None:
+    """Without the marker the containers belong to someone else, and `down` leaves them alone."""
+    env, marker = _compose_stack_up(tmp_path, owned=False)
+    done = subprocess.run(
+        ["bash", str(_BOOTSTRAP), "up"], capture_output=True, text=True, env=env, check=False
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not marker.exists()
+    assert "adopting" in done.stdout
+
+
+def _postgres_answering(tmp_path: Path, port: int, *, container_ready: bool) -> int:
+    """Exit status of `processes.sh::postgres_answering` with only the stub `docker` on PATH."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir(exist_ok=True)
+    _stub(
+        stubs,
+        "docker",
+        'case "$*" in\n  *" ps -q postgres"*) echo abc123 ;;\n'
+        f'  "exec abc123 pg_isready"*) exit {0 if container_ready else 2} ;;\nesac',
+    )
+    script = (
+        f"REPO_ROOT={_sh(REPO_ROOT)}\n"
+        f"{_function(_PROCESSES, 'postgres_answering')}postgres_answering\n"
+    )
+    return subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script],
+        env=_clean_env(PATH=str(stubs), CHEMCLAW_LIVE_PGPORT=str(port)),
+        capture_output=True,
+        check=False,
+    ).returncode
+
+
+def test_a_host_without_pg_isready_asks_the_compose_container(
+    tmp_path: Path, listening_port: int
+) -> None:
+    """A Mac with only Docker's Postgres has no `pg_isready`; that must not read as "not up"."""
+    assert _postgres_answering(tmp_path, listening_port, container_ready=True) == 0
+
+
+def test_the_container_check_still_refuses_a_closed_port_and_a_container_not_ready(
+    tmp_path: Path, listening_port: int
+) -> None:
+    """The fallback is not a way to pass: the port must accept and the container must be ready."""
+    assert _postgres_answering(tmp_path, listening_port, container_ready=False) != 0
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = probe.getsockname()[1]
+    assert _postgres_answering(tmp_path, closed, container_ready=True) != 0
+
+
+def _sampling_probe(**env: str) -> subprocess.CompletedProcess[str]:
+    """Run `sampling_tools_on_path` in a subshell, then print the PATH head and the xtb engine."""
+    script = (
+        'die() { echo "DIE $*" >&2; exit 1; }\n'
+        f"{_function(_PROCESSES, 'sampling_tools_on_path')}"
+        '( sampling_tools_on_path && echo "${PATH%%:*}|${CHEMCLAW_XTB_ENGINE:-}" )\n'
+    )
+    return subprocess.run(
+        ["bash", "-c", script],
+        env=_clean_env(PATH="/usr/bin:/bin", **env),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_calc_server_is_started_with_the_sampling_tools_on_its_path(tmp_path: Path) -> None:
+    """`crest` is not on a developer's PATH; the lane names the directory that holds it."""
+    _stub(tmp_path, "crest", "exit 0")
+    done = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"{tmp_path}|tblite"
+    named = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path), CHEMCLAW_XTB_ENGINE="xtb")
+    assert named.stdout.strip() == f"{tmp_path}|xtb", "the pin must not override a stated engine"
+
+
+def test_a_sampling_directory_without_crest_is_refused_and_an_unset_one_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A wrong path must not read as a lane that has CREST; no setting leaves the PATH alone."""
+    refused = _sampling_probe(CHEMCLAW_LIVE_SAMPLING_BIN=str(tmp_path))
+    assert refused.returncode != 0
+    assert "holds no executable crest" in refused.stderr
+    untouched = _sampling_probe()
+    assert untouched.stdout.strip() == "/usr/bin|"
+
+
+def test_the_sampling_directory_survives_a_restart_from_another_shell() -> None:
+    """A restart of the calc server must find the same CREST the first start did."""
+    assert "CHEMCLAW_LIVE_SAMPLING_BIN" in _listed("LANE_ENV_VARS")
+
+
 # ------------------------------------------------------------------------ the configured backends
 
 
 def _backend_address(name: str, **env: str) -> str:
     """`processes.sh::backend_address` for `name`, against this checkout's own settings."""
-    script = f"{_function(_PROCESSES, 'backend_address')}backend_address {sys.executable} {name}\n"
+    script = (
+        f"{_function(_PROCESSES, 'backend_address')}backend_address {_sh(sys.executable)} {name}\n"
+    )
     return _bash(script, _clean_env(**env), cwd=REPO_ROOT).strip()
 
 
@@ -734,7 +873,8 @@ def _start_backend(tmp_path: Path, name: str, *, served: bool = False, **env: st
         f"MCP_REPO={fleet}\n"
         "BACKEND_TOKEN_VARS=()\n"
         f"{_function(_PROCESSES, 'backend_address')}{_function(_PROCESSES, 'start_backend')}"
-        f"start_backend {name} {sys.executable} /fleet/python\n"
+        f"{_function(_PROCESSES, 'sampling_tools_on_path')}"
+        f"start_backend {name} {_sh(sys.executable)} /fleet/python\n"
         'echo "TOKENS ${BACKEND_TOKEN_VARS[*]} = ${CHEMCLAW_RXNLABEL_TOKEN:-unset}"\n'
     )
     return subprocess.run(
@@ -760,7 +900,7 @@ def test_the_labeller_starts_from_the_fleet_on_its_configured_port_with_both_tok
     lines = done.stdout.splitlines()
     assert lines[0] == (
         f"START rxnlabel /fleet/python -m uvicorn chemclaw_mcp_rxnlabel.app:app "
-        f"--host 127.0.0.1 --port 8865 IN {tmp_path / 'fleet'}"
+        f"--host 127.0.0.1 --port 8865 IN {_sh(tmp_path / 'fleet')}"
     )
     assert lines[1] == "WAIT rxnlabel http://127.0.0.1:8865/healthz"
     assert lines[2] == "TOKENS CHEMCLAW_RXNLABEL_TOKEN = dev-token"
@@ -814,7 +954,7 @@ def _index_corpus(
     script = (
         'log() { echo "LOG $*"; }\n'
         'die() { echo "DIE $*"; exit 1; }\n'
-        f"REPO_ROOT={REPO_ROOT} LIVE_DIR={live}\n"
+        f"REPO_ROOT={_sh(REPO_ROOT)} LIVE_DIR={_sh(live)}\n"
         f"{_function(_UP, 'index_corpus')}"
         "index_corpus\n"
         'echo "RETURNED"\n'
@@ -840,7 +980,7 @@ def test_the_bring_up_runs_the_index_step_bounded_and_on_the_lanes_own_note_clon
     assert done.returncode == 0, done.stdout + done.stderr
     assert calls.read_text().splitlines() == [
         "run python -m chemclaw.cli.live_index --timeout 600 "
-        f"| NOTE_REPO={tmp_path / '.live/knowledge-repo'}"
+        f"| NOTE_REPO={_sh(tmp_path / '.live/knowledge-repo')}"
     ]
     assert "LOG   Fingerprints: reaction fingerprints: 3 re-fingerprinted" in done.stdout
     assert "LOG   Labels: reaction-labels-lane-drain: labelled 7 reaction(s)" in done.stdout
@@ -905,7 +1045,7 @@ def test_restarting_the_labeller_is_sent_to_the_script_that_owns_it(tmp_path: Pa
     """`up.sh restart rxnlabel` names `processes.sh` instead of killing a pidfile it never wrote."""
     script = (
         'die() { echo "DIE $*"; exit 1; }\n'
-        f"REPO_ROOT={REPO_ROOT} MCP_REPO={tmp_path} RUN_DIR={tmp_path}\n"
+        f"REPO_ROOT={_sh(REPO_ROOT)} MCP_REPO={_sh(tmp_path)} RUN_DIR={_sh(tmp_path)}\n"
         f"{_function(_UP, 'restart')}"
         "restart rxnlabel\n"
     )
@@ -931,7 +1071,7 @@ def test_a_restarted_process_keeps_the_log_of_the_one_it_replaced(
     live, run = tmp_path / ".live", tmp_path / ".live/run"
     run.mkdir(parents=True)
     driver = (
-        f"LIVE_DIR={live}\nRUN_DIR={run}\n"
+        f"LIVE_DIR={_sh(live)}\nRUN_DIR={_sh(run)}\n"
         "log() { :; }\nrunning() { return 1; }\n"
         f"{_function(script, 'start')}"
         "start probe sh -c 'echo first-run'\nwait\n"
@@ -1009,3 +1149,69 @@ def test_restart_refuses_before_killing_when_the_settings_it_would_use_do_not_lo
     finally:
         standin.kill()
         standin.wait()
+
+
+def test_restart_refuses_before_killing_when_postgres_does_not_answer(tmp_path: Path) -> None:
+    """`up` dies on a Postgres it cannot reach, so `restart` asks first and leaves the process up.
+
+    A shell without `pg_isready` on its PATH, or a stopped database, killed the front door and
+    then refused to start it: a lane with no front door, from a restart.
+    """
+    with socket.socket() as probe:  # a port nothing listens on once this closes
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+    run = tmp_path / "run"
+    run.mkdir()
+    standin = subprocess.Popen(["sleep", "60"])
+    try:
+        (run / "api.pid").write_text(f"{standin.pid}\n", encoding="utf-8")
+        env = _clean_env(
+            CHEMCLAW_LIVE_DIR=str(tmp_path),
+            CHEMCLAW_MCP_REPO=str(tmp_path),
+            CHEMCLAW_LIVE_PGPORT=str(closed_port),
+        )
+        result = subprocess.run(
+            ["bash", str(_PROCESSES), "restart", "api"],
+            env=env,
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert "refusing to restart api" in result.stderr, result.stderr
+        assert standin.poll() is None, "the process was killed although `up` cannot start"
+        assert (run / "api.pid").exists()
+    finally:
+        standin.kill()
+        standin.wait()
+
+
+def test_the_soak_reads_the_free_disk_space_the_filesystem_reports(tmp_path: Path) -> None:
+    """`free_gb` prints whole GiB free under the checkout, on GNU and BSD `df` alike.
+
+    A `df` flag one platform refuses printed nothing, which the loop read as zero and stopped the
+    soak at round 1 for want of disk on a machine with tens of GB free.
+    """
+    script = _LIVE / "soak.sh"
+    out = _bash(
+        f"REPO_ROOT={_sh(tmp_path)}\n{_function(script, 'free_gb')}free_gb",
+        {"PATH": os.environ["PATH"]},
+    )
+    expected = shutil.disk_usage(tmp_path).free // 2**30
+    assert abs(int(out.strip()) - expected) <= 1, out
+
+
+def test_a_soak_round_is_killed_at_its_deadline_and_reads_as_timeout_did() -> None:
+    """`bounded` passes the child's own status through, and is 124 once the deadline passes.
+
+    `timeout` is GNU coreutils; on BSD userland every round exited 127 in no time at all.
+    """
+    defined = f"python={_sh(sys.executable)}\n{_function(_LIVE / 'soak.sh', 'bounded')}"
+    env = {"PATH": os.environ["PATH"]}
+    assert _bash(f"{defined}bounded 30 sh -c 'echo ran'", env).strip() == "ran"
+    passed = _bash(f"{defined}rc=0; bounded 30 sh -c 'exit 3' || rc=$?; echo $rc", env)
+    assert passed.strip() == "3"
+    killed = _bash(f"{defined}rc=0; bounded 0.5 sleep 30 || rc=$?; echo $rc", env)
+    assert killed.strip() == "124"

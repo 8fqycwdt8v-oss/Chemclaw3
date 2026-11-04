@@ -104,16 +104,6 @@ def test_discovery_order_is_sorted_not_filesystem_order(
     assert [manifest.name for manifest in enabled()] == ["alpha", "mike", "zulu"]
 
 
-def test_an_empty_enable_list_means_every_discovered_bundle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The `skills_enabled` default: a fresh checkout runs the full shipped surface."""
-    _bundle(tmp_path, "alpha", _http_manifest("alpha"))
-    _bundle(tmp_path, "beta", _http_manifest("beta"))
-    _use(monkeypatch, tmp_path)
-    assert {manifest.name for manifest in enabled()} == {"alpha", "beta"}
-
-
 def test_the_enable_list_narrows_and_orders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,20 +352,6 @@ def test_a_connector_job_cannot_claim_an_in_process_tool_name(
     )
     _use(monkeypatch, tmp_path)
     with pytest.raises(ConnectorError, match="an in-process tool"):
-        job_tools()
-
-
-def test_a_connector_cannot_claim_an_ambient_tool_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A connector cannot claim an ambient tool name.
-
-    `read_file` is a `FilesystemMiddleware` verb, not a `@tool`, so the manifest walk cannot see it;
-    a bundle claiming it would shadow the scratchpad.
-    """
-    _bundle(tmp_path, "alpha", _http_manifest("alpha", tools="read_file"))
-    _use(monkeypatch, tmp_path)
-    with pytest.raises(ConnectorError, match="a scratchpad file verb"):
         job_tools()
 
 

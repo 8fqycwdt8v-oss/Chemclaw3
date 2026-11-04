@@ -429,8 +429,11 @@ case "${1:-up}" in
       if [ -z "$(docker compose -f "$COMPOSE_FILE" ps -aq 2>/dev/null)" ]; then
         : >"$COMPOSE_OWNED_MARKER"
         log "this lane creates the compose stack, so \`down\` may remove it again"
+      elif compose_owned; then
+        # A retry after a first `up` that failed once the containers existed: the marker is still
+        # the record of who created them, and dropping it made the storm refuse the stack as adopted.
+        log "resuming the compose stack this lane created — \`down\` may remove it again"
       else
-        rm -f "$COMPOSE_OWNED_MARKER"
         log "adopting the compose stack that is already up — this lane will not stop or remove it"
       fi
       exec docker compose -f "$COMPOSE_FILE" up -d

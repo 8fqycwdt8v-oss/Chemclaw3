@@ -191,7 +191,7 @@ def rows_for(
                 "level_id": level.level_id,
                 "structure_id": record.structure_id,
                 "provenance": record.provenance,
-                "status": "valid",
+                "status": record.status,
                 "compute_seconds": record.compute_seconds,
                 "computed_at": record.computed_at,
                 "writer_version": writer_version,

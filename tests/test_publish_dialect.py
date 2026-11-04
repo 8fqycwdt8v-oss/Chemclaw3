@@ -8,7 +8,7 @@ absent), and a column no writer can fill does not exist.
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -37,9 +37,10 @@ _NOW = datetime(2026, 8, 26, 12, 0, tzinfo=UTC)
 _DDL = Path(__file__).resolve().parents[1] / "schema" / "result-store" / "001_core.sql"
 
 
-def _record() -> ResultRecord:
+def _record(status: Literal["valid", "superseded"] = "valid") -> ResultRecord:
     """A minimal record — this file is about the columns, not the chemistry."""
     return ResultRecord(
+        status=status,
         calc_ref="pka@v1:a:b",
         calc_type="pka",
         subject=Subject(
@@ -94,6 +95,35 @@ def _anionic_ensemble() -> ResultRecord:
         payload_kind="ConformerEnsemble",
         computed_at=_NOW,
     )
+
+
+def _status(record: ResultRecord) -> str:
+    """The `calculation.status` the row builder writes for `record`."""
+    (row,) = rows_for(record, tenant_id="site-a", writer_version="w")["calculation"]
+    return str(row["status"])
+
+
+def test_a_superseded_record_is_written_superseded_and_an_ordinary_one_valid() -> None:
+    """The row's `status` is the record's, not a constant.
+
+    A constant `"valid"` was the defect: nothing the writer knew could reach the column. Both
+    values are asserted, so a builder that hardcodes either one fails.
+    """
+    assert _status(_record()) == "valid"
+    assert _status(_record("superseded")) == "superseded"
+
+
+def test_a_document_queued_before_the_status_field_existed_still_validates_as_valid() -> None:
+    """A queued document with no `status` key (written by the previous release) reads as `valid`.
+
+    The outbox stores `model_dump`s for as long as a sink is down, so a release that required the
+    field would dead-letter them on deploy. An unknown status is refused, not stored.
+    """
+    document = _record().model_dump(mode="json")
+    del document["status"]
+    assert ResultRecord.model_validate(document).status == "valid"
+    with pytest.raises(ValueError, match="status"):
+        ResultRecord.model_validate({**document, "status": "invalidated"})
 
 
 def test_a_record_with_no_publication_still_names_its_tenant() -> None:

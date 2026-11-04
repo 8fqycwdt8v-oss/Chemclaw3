@@ -97,7 +97,7 @@ async def _index_structure(
     """Write a structured reaction's three structural index rows: DRFP, ECFP4 and its label.
 
     `withheld` is whether the source withdrew the entry. The label row carries it because a facet
-    question reads no record; the structure searches ask the record (`structurally_withheld`).
+    question reads no record; the structure searches ask the record (`servable`).
     """
     # `transformation_smiles`, never `reaction_smiles`: DRFP folds the agent slot back onto the
     # reactants. The source is set on the record rather than passed to the builder, which knows only

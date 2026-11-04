@@ -251,6 +251,12 @@ def test_the_republish_walk_beats_and_is_bounded_below_the_job_ceiling(
     async def _empty_walk(**kwargs: object) -> WalkCounts:
         return WalkCounts()
 
+    async def _nothing_flagged(**kwargs: object) -> int:
+        return 0
+
+    # The epoch flag is a database write of its own; this test is about the walk's budget.
+    monkeypatch.setattr(republish, "mark_superseded", _nothing_flagged)
+
     # --- the budget the workflow declares -------------------------------------------------
     captured: dict[str, Any] = {}
 

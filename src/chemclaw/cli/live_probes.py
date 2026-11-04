@@ -515,11 +515,25 @@ async def _run_degradation(args: argparse.Namespace) -> int:
     return 0 if findings and all(finding.ok for finding in findings) else 1
 
 
+def _baseline_line(profile: str) -> str:
+    """What the control arm varies, so a delta is never read as more than it is."""
+    if profile == _AB_BASELINE_PROFILE:
+        return (
+            f"- baseline arm: `{profile}` — `tool_names: []` **and** its own `instructions:`, so"
+            " this delta varies prompt and tools together"
+        )
+    return (
+        f"- baseline arm: `{profile}` — read its YAML header for what it varies; only"
+        " `tools-removed.yaml` varies the tools alone"
+    )
+
+
 def _ab_report(
     probes: list[Probe],
     summaries: dict[str, ABSummary],
     dropped: list[str],
     tasks: list[TaskScores],
+    baseline_profile: str = _AB_BASELINE_PROFILE,
 ) -> str:
     """The A/B's report: what was asked, what each bucket says, and every per-probe delta.
 
@@ -533,8 +547,7 @@ def _ab_report(
         f"- probes asked in both arms: **{len(probes)}**",
         f"- pairs scored: **{len(tasks)}**"
         + (f" ({len(dropped)} dropped ungraded: {', '.join(dropped)})" if dropped else ""),
-        f"- baseline arm: `{_AB_BASELINE_PROFILE}` — `tool_names: []` **and** its own"
-        " `instructions:`, so this delta varies prompt and tools together",
+        _baseline_line(baseline_profile),
         f"- judge: `{judge_model()}`",
         "",
         render_table(
@@ -642,20 +655,26 @@ async def _run_ab(args: argparse.Namespace) -> int:
         logger.error("--buckets/--only/--limit/--sample selected no probes")
         return 2
 
-    await _assert_profiles(args.base_url, [_AB_BASELINE_PROFILE])
+    await _assert_profiles(args.base_url, [args.baseline_profile])
     directory = _suite_dir(args.transcript_dir, "ab")
     logger.info("A/B over %d probes: augmented arm first", len(probes))
     augmented_outcomes = await run_probes(
         probes, base_url=args.base_url, transcript_dir=str(directory / "augmented")
     )
-    logger.info("A/B: baseline arm (%s)", _AB_BASELINE_PROFILE)
+    # An arm that reached nothing would otherwise grade as pairs of "no effect" - the same answer
+    # from both arms, a report that reads as a finding. Refuse before the second arm spends.
+    if unreached := _reachability_status(augmented_outcomes):
+        return unreached
+    logger.info("A/B: baseline arm (%s)", args.baseline_profile)
     baseline_outcomes = await run_probes(
         probes,
         base_url=args.base_url,
         transcript_dir=str(directory / "baseline"),
-        profile=_AB_BASELINE_PROFILE,
+        profile=args.baseline_profile,
     )
 
+    if unreached := _reachability_status(baseline_outcomes):
+        return unreached
     augmented = await _grade_all(probes, augmented_outcomes)
     baseline = await _grade_all(probes, baseline_outcomes)
     tasks, dropped = paired_tasks(probes, augmented, baseline)
@@ -663,7 +682,7 @@ async def _run_ab(args: argparse.Namespace) -> int:
         logger.error("every pair was ungraded — the judge failed, not the system under test")
         return 2
     summaries = by_bucket(probes, tasks)
-    report = _ab_report(probes, summaries, dropped, tasks)
+    report = _ab_report(probes, summaries, dropped, tasks, args.baseline_profile)
     print(report)
     _write_suite(
         directory,
@@ -1164,6 +1183,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "is about — A is where tools should win, C is where they are an opportunity to "
             "fabricate a capability that does not exist."
         ),
+    )
+    parser.add_argument(
+        "--baseline-profile",
+        default=_AB_BASELINE_PROFILE,
+        help="the A/B control arm's profile. `tools-removed` varies only the tools; the default "
+        "`no-tools` also replaces the system prompt, so its delta is a prompt contrast",
     )
     parser.add_argument("--probe-dir", default=None, help="override the configured probe directory")
     parser.add_argument("--base-url", default=None, help="front door base URL")
