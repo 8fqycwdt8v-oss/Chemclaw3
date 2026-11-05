@@ -15,6 +15,7 @@ from typing import Any
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import ContextOverflowError
 
+from chemclaw.agent.prompt_cache import breakpoints_for, with_cache_breakpoints
 from chemclaw.core.config import settings
 from chemclaw.core.http import gateway_client_kwargs
 from chemclaw.core.metrics_bridge import record_metric
@@ -203,7 +204,6 @@ def _openai_compatible_model(
     disarmed. It is a setting so an endpoint rejecting `stream_options` has a way out; it defaults
     on.
     """
-    from langchain_openai import ChatOpenAI
     from pydantic import SecretStr
 
     # The fallback endpoint reuses the primary's model and credential unless it names its own: the
@@ -215,7 +215,7 @@ def _openai_compatible_model(
     fallback_key = settings.llm_fallback_api_key.get_secret_value() if fallback else ""
     key = fallback_key or settings.llm_api_key.get_secret_value()
 
-    return ChatOpenAI(
+    return _gateway_chat_class()(
         model=chosen,
         base_url=base_url,
         # Only the fallback instance gets one, and that asymmetry is the whole signal: this endpoint
@@ -228,8 +228,38 @@ def _openai_compatible_model(
         http_client=_tls_http_clients()[0],
         http_async_client=_tls_http_clients()[1],
         stream_usage=settings.llm_stream_usage,
+        prompt_cache=settings.llm_prompt_cache,
         **_generation_options(effort),
     )
+
+
+@cache
+def _gateway_chat_class() -> type:
+    """`ChatOpenAI` plus the one thing it cannot do: mark prompt-cache breakpoints on the wire.
+
+    Built on first use so the provider package stays a lazy import. The subclass changes the
+    request payload and nothing else: `bind_tools`, failover, streaming and usage accounting see
+    an ordinary `ChatOpenAI`. See `agent/prompt_cache.py` for what is marked and why.
+    """
+    from langchain_openai import ChatOpenAI
+
+    class GatewayChatOpenAI(ChatOpenAI):
+        """`ChatOpenAI` that adds Anthropic `cache_control` markers to the request payload."""
+
+        #: One of `prompt_cache.MODES`; the deployment's `llm_prompt_cache`.
+        prompt_cache: str = "auto"
+
+        def _get_request_payload(
+            self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any
+        ) -> dict[str, Any]:
+            payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+            where = breakpoints_for(self.prompt_cache, str(self.model_name))
+            # The Responses API path carries `input`, not `messages`; it has no such markers.
+            if where != "none" and isinstance(payload.get("messages"), list):
+                payload["messages"] = with_cache_breakpoints(payload["messages"], where=where)
+            return payload
+
+    return GatewayChatOpenAI
 
 
 def _generation_options(effort: str | None = None) -> dict[str, Any]:
