@@ -38,7 +38,7 @@
     },
     "on-demand": {
       "entries": 114,
-      "tokens": 105390
+      "tokens": 105478
     }
   },
   "entries": [
@@ -2057,9 +2057,9 @@
       "kind": "mcp-output-schema",
       "owner": "src/chemclaw/connectors/rxnfp/server/tools.py:reagent_frequency",
       "residence": "on-demand",
-      "tokens": 1506,
-      "chars": 6006,
-      "sha256": "3256e1e19cb2041e"
+      "tokens": 1594,
+      "chars": 6360,
+      "sha256": "61636f8cd5b9f914"
     },
     {
       "id": "mcp-output:rxnfp:similar_reactions",
