@@ -172,7 +172,8 @@ def _classify(error: BaseException) -> tuple[ErrorCode, bool]:
     if model_failure in _PROVIDER_FAILURES:
         return "llm_timeout", True
     # A 401/403 from the gateway is a credential an operator must fix; retrying cannot succeed.
-    if model_failure == "auth":
+    # An exhausted account (402) is the same shape: an operator's to fix; a retry cannot succeed.
+    if model_failure in ("auth", "quota"):
         return "llm_auth", False
     if isinstance(error, ConnectionError):
         return "storage_unavailable", True
@@ -1486,8 +1487,9 @@ _FAILURE_REASONS: dict[ErrorCode, str] = {
     ),
     # Not the chemist's to fix and not temporary, so it says both — and names who can fix it.
     "llm_auth": (
-        "The model provider refused this deployment's credentials, so no turn can run until an "
-        "operator fixes them; asking again will not help, so please report it"
+        "The model provider refused this deployment's credentials or its account is out of credit, "
+        "so no turn can run until an operator fixes it; asking again will not help, so please "
+        "report it"
     ),
     "storage_unavailable": (
         "The turn could not be completed because its database was unavailable; try again in a "

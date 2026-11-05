@@ -531,8 +531,9 @@ ErrorCode = Literal[
     # The conversation no longer fits the model's context window. Nothing is broken; the remedy is a
     # new session or a narrower question.
     "context_length",
-    # The model gateway refused this deployment's credential (401/403). Only an operator can fix it
-    # (`CHEMCLAW_LLM_API_KEY`). Never retryable.
+    # The model gateway refused this deployment's credential (401/403) or answered 402 because its
+    # account is out of credit. Only an operator can fix it (`CHEMCLAW_LLM_API_KEY`, or topping up
+    # the account behind it). Never retryable.
     "llm_auth",
     # A queued message that never ran: withdrawn by its sender or the owner, its sender removed, or
     # the session deleted. Nothing failed or was spent; a surface must not render it as an error.
