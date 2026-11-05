@@ -89,6 +89,15 @@ class FacetSelection(BaseModel):
     rows: list[ReactionLabel] = Field(default_factory=list)
     coverage: CorpusCoverage
     truncated: bool = False
+    matching: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Every labelled reaction the facet selects, not just the page in `rows`: the answer to "
+            '"how many". Not `coverage.total`, which is the denominator the labelled share is '
+            "taken over and, for a name facet, is the whole index."
+        ),
+    )
 
 
 class AgentCount(BaseModel):
@@ -117,6 +126,15 @@ class FrequencyReport(BaseModel):
     reactions_in_scope: int = Field(
         default=0, ge=0, description="Labelled reactions the roll-up counted over."
     )
+    reactions_matching: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "How many labelled reactions the facet selects in all: the number to quote for "
+            '"how many reactions of this kind". `reactions_in_scope` is only the page that was '
+            "counted over, and `coverage.total` is a denominator, not a match count."
+        ),
+    )
     coverage: CorpusCoverage
     truncated: bool = False
 
@@ -127,16 +145,32 @@ class FrequencyReport(BaseModel):
 
         A `computed_field` so the sentence is serialized with the result.
         """
+        if self.reactions_matching == 0:
+            return (
+                "NO MATCH: 0 labelled reaction(s) match this facet, so the question was not "
+                "answered. The name may be spelt differently in the corpus (try the RXNO id, or a "
+                "search by structure). "
+                f"{self.coverage.verdict} Its totals are the denominator the labelled share is "
+                "taken over, not a number of matches: do not quote them as one."
+            )
         if not self.agents:
             return (
                 "NO COUNTS: no labelled reaction matching this facet recorded a species in the "
                 f"requested role(s). {self.coverage.verdict} Do not report this as 'no ligand was "
                 "used' or 'none is known' — it means nothing matching was labelled and recorded."
             )
+        counted = (
+            f"{self.reactions_in_scope} of the {self.reactions_matching} labelled reaction(s) "
+            "this facet matches"
+            if self.reactions_in_scope < self.reactions_matching
+            else f"{self.reactions_in_scope} labelled reaction(s)"
+        )
         head = (
-            f"Counted over {self.reactions_in_scope} labelled reaction(s). Popularity is not "
-            "suitability: a frequent reagent is the field's default, not a recommendation for this "
-            "substrate."
+            f'Counted over {counted}. For "how many reactions" quote `reactions_matching` '
+            "(here "
+            f"{self.reactions_matching}), never a figure from the coverage sentence, which is a "
+            "denominator. Popularity is not suitability: a frequent reagent is the field's "
+            "default, not a recommendation for this substrate."
         )
         if self.truncated:
             return (
