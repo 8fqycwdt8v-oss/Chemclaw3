@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 
 from chemclaw.agent import checkpointer as ckpt
 
@@ -90,3 +91,54 @@ def test_an_unserializable_object_still_raises() -> None:
     message = ToolMessage(content="x", tool_call_id="c", artifact={"handle": object()})
     with pytest.raises(TypeError):
         ckpt._strict_serde().dumps_typed([message])
+
+
+def test_a_wide_integer_survives_the_real_postgres_checkpointer() -> None:
+    """End to end: the saver the service opens writes the failing message, and a resume reads it.
+
+    The serializer tests above prove the bytes; this is the path the live run died on
+    (`AsyncPostgresSaver.aput` → `_dump_blobs` → `dumps_typed`), on a real graph whose node returns
+    the `ToolMessage` an MCP call produces.
+    """
+    import asyncio
+    from operator import add
+    from typing import Annotated, TypedDict
+
+    from langgraph.graph import END, START, StateGraph
+
+    from tests.pg import migrated_db_or_skip
+
+    class State(TypedDict):
+        messages: Annotated[list[Any], add]
+
+    def call_tool(state: State) -> dict[str, Any]:
+        return {
+            "messages": [
+                ToolMessage(
+                    content=str(WIDE),
+                    tool_call_id="call-1",
+                    artifact={"structured_content": {"result": WIDE}},
+                )
+            ]
+        }
+
+    async def _run() -> Any:
+        await migrated_db_or_skip()
+        saver = await ckpt.checkpointer()
+        try:
+            graph = (
+                StateGraph(State)
+                .add_node("tool", call_tool)
+                .add_edge(START, "tool")
+                .add_edge("tool", END)
+                .compile(checkpointer=saver)
+            )
+            config: RunnableConfig = {"configurable": {"thread_id": "sess-wide-int"}}
+            await graph.ainvoke({"messages": [HumanMessage(content="2**100?")]}, config)
+            return (await graph.aget_state(config)).values["messages"][-1]
+        finally:
+            await ckpt.close_checkpointer()
+
+    stored = asyncio.run(_run())
+    assert stored.content == str(WIDE)
+    assert stored.artifact["structured_content"]["result"] == str(WIDE)
