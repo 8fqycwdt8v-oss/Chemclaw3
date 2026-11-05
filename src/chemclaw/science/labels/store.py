@@ -291,7 +291,6 @@ class InMemoryLabelIndex(LabelIndex):
         return FacetSelection(
             rows=labelled[:limit],
             truncated=len(labelled) > limit,
-            matching=len(labelled),
             coverage=CorpusCoverage(
                 labelled=sum(1 for r in scoped if r.labeller_version == version),
                 total=len(scoped),
@@ -654,9 +653,7 @@ class PostgresLabelIndex(LabelIndex):
 
         Two statements because the denominators differ: the selection is over labelled rows matching
         every narrowing, coverage over every row in scope. One row over `limit` is fetched and
-        dropped, so a page that exactly fills the cap is distinguishable from a truncated one. A
-        truncated page adds a third, `count(*)`, because `matching` is the answer to "how many" and
-        a capped page cannot give it.
+        dropped, so a page that exactly fills the cap is distinguishable from a truncated one.
         """
         where, params = _facet_sql(facet)
         params["version"] = version
@@ -676,20 +673,9 @@ class PostgresLabelIndex(LabelIndex):
             rows = rows[:limit]
             species = await self._species_for(cur, [(str(r[0]), str(r[1])) for r in rows])
             coverage = await self._scope_coverage(cur, facet, version)
-            matching = len(rows)
-            if truncated:
-                # The page stopped short of the facet's rows: count them, since the page cannot say.
-                await cur.execute(
-                    "SELECT count(*) FROM reaction_labels r "
-                    f"WHERE labeller_version = %(version)s AND NOT r.withheld{where}",
-                    params,
-                )
-                counted = await cur.fetchone()
-                matching = int(counted[0]) if counted else matching
         return FacetSelection(
             rows=[_label_from_row(r, species[(str(r[0]), str(r[1]))]) for r in rows],
             truncated=truncated,
-            matching=matching,
             coverage=coverage,
         )
 
@@ -883,7 +869,6 @@ def _roll_up(selection: FacetSelection, roles: frozenset[SpeciesRole]) -> Freque
     return FrequencyReport(
         agents=agents,
         reactions_in_scope=len(selection.rows),
-        reactions_matching=selection.matching,
         coverage=selection.coverage,
         truncated=selection.truncated,
     )
