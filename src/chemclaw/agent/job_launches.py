@@ -164,7 +164,7 @@ class JobLaunchStore(Protocol):
         ...
 
     async def learn_run(self, job_id: str, session_id: str, run_id: str) -> None:
-        """Name the run of an open row that was registered without one; see `_LEARN_RUN`."""
+        """Name the run an open row stands for; see `_LEARN_RUN`."""
         ...
 
 
@@ -198,11 +198,13 @@ _CLOSE = (
     "AND (%(run)s = '' OR run_id = '' OR run_id = %(run)s)"
 )
 
-# Names the run of a row that was registered before the run was known. Only an open row with no run:
-# it moves neither `started_at` nor `seq`, so the stream sees no second start.
+# Names the run an open row stands for once Temporal has said which run a rejoined handle is on: a
+# row registered without one, or one a closer of the current run would otherwise never match (left
+# by an earlier run nothing closed). It moves neither `started_at` nor `seq`.
 _LEARN_RUN = (
     "UPDATE job_launches SET run_id = %(run)s "
-    "WHERE job_id = %(job)s AND session_id = %(session)s AND state = 'running' AND run_id = ''"
+    "WHERE job_id = %(job)s AND session_id = %(session)s AND state = 'running' "
+    "AND run_id <> %(run)s"
 )
 
 
@@ -324,7 +326,7 @@ async def register_launch(handle: LaunchHandle, kind: str) -> None:
     outcome = await _probe(handle)
     if outcome.state is not None:
         await close_launches(job_id, outcome.state, run_id=outcome.run_id or run_id)
-    elif outcome.run_id and not run_id:
+    elif outcome.run_id and outcome.run_id != run_id:
         try:
             await store.learn_run(job_id, session_id, outcome.run_id)
         except Exception:

@@ -362,7 +362,11 @@ async def test_the_two_workflows_with_a_best_effort_success_write_close_on_succe
     monkeypatch.setattr(mod, "close_launches_on_end", spy)
     instance = getattr(mod, workflow_class)()
     sample = (
-        ReportRequest(title="t", requested_by="a", sections=[])
+        ReportRequest(
+            title="t",
+            requested_by="a",
+            sections=[ReportSection(heading="h", query="q", memory_layer="evidence")],
+        )
         if request_type is ReportRequest
         else TournamentRequest(question="q", requested_by="a")
     )
