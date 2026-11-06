@@ -276,7 +276,7 @@ async def test_a_delete_is_pushed_to_the_sessions_other_tabs(
         session,
     )
     (pushed,) = await claim_unconsumed(session, kinds=(PUSH_KIND,))
-    event = _exhibit_event(pushed.payload)
+    event = exhibit_event(pushed.payload)
     assert event is not None
     assert (event.op, event.revision, event.author) == ("deleted", 3, _ANA.oid)
 
