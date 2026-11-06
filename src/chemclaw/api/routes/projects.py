@@ -6,6 +6,7 @@ same as an unknown one, so ids are no oracle. Filing a conversation in a project
 this person sees it. Deleting a project unplaces its conversations and deletes none of them.
 """
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response
@@ -19,6 +20,9 @@ from chemclaw.agent.projects import (
 )
 from chemclaw.api.deps import CurrentUser
 from chemclaw.api.schemas import ProjectIn, ProjectOut, ProjectPatchIn
+from chemclaw.core.logging import log_event
+
+logger = logging.getLogger(__name__)
 
 
 def project_out(project: Project) -> ProjectOut:
@@ -50,6 +54,15 @@ async def create_project(body: ProjectIn, principal: CurrentUser) -> ProjectOut:
             detail=f"you already have {PROJECTS_MAX_PER_USER} projects, the most allowed; "
             "delete or reuse one",
         ) from exc
+    log_event(
+        logger,
+        "project.created",
+        "%s created project %s",
+        principal.oid or "-",
+        created.id,
+        actor=principal.oid,
+        project=created.id,
+    )
     return project_out(created)
 
 
@@ -68,6 +81,18 @@ async def patch_project(
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="no such project")
+    changed = sorted(sent & {"name", "color", "position", "archived"})
+    log_event(
+        logger,
+        "project.updated",
+        "%s changed %s of project %s",
+        principal.oid or "-",
+        ",".join(changed) or "nothing",
+        project_id,
+        actor=principal.oid,
+        project=project_id,
+        fields=changed,
+    )
     return project_out(updated)
 
 
@@ -75,6 +100,15 @@ async def delete_project(project_id: str, principal: CurrentUser) -> Response:
     """Delete one of the caller's projects. Its conversations are unplaced, never deleted."""
     if not await project_store().delete(principal.oid, project_id):
         raise HTTPException(status_code=404, detail="no such project")
+    log_event(
+        logger,
+        "project.deleted",
+        "%s deleted project %s",
+        principal.oid or "-",
+        project_id,
+        actor=principal.oid,
+        project=project_id,
+    )
     return Response(status_code=204)
 
 

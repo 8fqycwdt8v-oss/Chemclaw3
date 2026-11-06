@@ -6476,7 +6476,7 @@
     },
     "/jobs/{job_id}": {
       "delete": {
-        "description": "Ask Temporal to stop a running job — an operator action, not an owner's.\n\nA run has no single owner: identical requests join one run (the workflow id excludes the\nrequester), so cancelling it cancels it for everyone. It is therefore gated on the privileged\nrole. Cooperative: 202 once the request is delivered; poll `GET /jobs/{id}` for the outcome.\nThe job's launches in `GET /activity` end as `cancelled` at once.",
+        "description": "Ask Temporal to stop a running job — an operator action, not an owner's.\n\nA run has no single owner: identical requests join one run (the workflow id excludes the\nrequester), so cancelling it cancels it for everyone. It is therefore gated on the privileged\nrole. Cooperative: 202 once the request is delivered; poll `GET /jobs/{id}` for the outcome.\nThe job's launches in `GET /activity` end when the run does, as the run ends: `cancelled` when\nit honours the cancel, `completed` or `failed` when it finishes anyway.",
         "operationId": "cancel_durable_job_jobs__job_id__delete",
         "parameters": [
           {
@@ -7431,7 +7431,7 @@
     },
     "/sessions": {
       "get": {
-        "description": "One page of the caller's own sessions, newest first — the conversation list.\n\nRead from the durable ownership registry `resolve_session` authorizes against (empty under the\nin-memory store), ordered by last activity; never-used sessions are not listed.\n`service_max_listed_sessions` is the page; `after` resumes from a keyset cursor, and\n`X-Next-Cursor` on a full page says there may be more. Each row says whether a turn is running\non it, how many of its jobs are running and which of the caller's projects it is filed in.\n\n`project` lists instead the conversations the caller filed in that project of theirs, shared\nones included (`owned` says which); a project that is not theirs is a 404.",
+        "description": "One page of the caller's own sessions, newest first — the conversation list.\n\nRead from the durable ownership registry `resolve_session` authorizes against (empty under the\nin-memory store), ordered by last activity; never-used sessions are not listed.\n`service_max_listed_sessions` is the page; `after` resumes from a keyset cursor, and\n`X-Next-Cursor` on a full page says there may be more. Each row says whether a turn is running\non it, how many of its jobs are running and which of the caller's projects it is filed in.\n\n`project` lists instead the conversations the caller filed in that project of theirs, shared\nones included (`owned` says which); a project that is not theirs is a 404.\n\nThe row flags are read as stored; a run Temporal has ended is closed after the response is sent\n(the next read shows it), so a slow broker never delays the list.",
         "operationId": "list_sessions_sessions_get",
         "parameters": [
           {
@@ -7540,7 +7540,7 @@
     },
     "/sessions/shared": {
       "get": {
-        "description": "Every session somebody else owns that the caller has been let into, newest admission first.\n\nThe counterpart to `GET /sessions`, which lists only owned sessions. Unpaged. Each row says\nwhether a turn is running on it, how many of its jobs run, and where the caller filed it.",
+        "description": "Every session somebody else owns that the caller has been let into, newest admission first.\n\nThe counterpart to `GET /sessions`, which lists only owned sessions. Unpaged. Each row says\nwhether a turn is running on it, how many of its jobs run, and where the caller filed it. A run\nTemporal has ended is closed after the response is sent, as on `GET /sessions`.",
         "operationId": "shared_sessions_sessions_shared_get",
         "responses": {
           "200": {
