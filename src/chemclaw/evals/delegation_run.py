@@ -266,6 +266,37 @@ async def billed_by_session(session_ids: Sequence[str]) -> dict[str, int]:
     return {key: spend.billed for key, spend in (await spend_by_session(session_ids)).items()}
 
 
+#: Tries of one ledger read before a connection failure ends the run, and the pause between them.
+#: A live evaluation reads the ledger once per arm and run; the 2026-11-05/06 runs on kind lost two
+#: whole evaluations to a port-forward that was down for a second at exactly that read.
+_LEDGER_READ_TRIES = 3
+_LEDGER_RETRY_SECONDS = 5.0
+
+
+async def _read_through_blips(
+    read: Callable[[Sequence[str]], Awaitable[dict[str, _Booked]]], session_ids: Sequence[str]
+) -> dict[str, _Booked]:
+    """`read`, retried a few times on a connection failure; anything else, or the last try, raises.
+
+    Only `ConnectionError` (which `core.db`'s "no connection" is) is retried: a query error is a
+    fault to see, not a blip to wait out.
+    """
+    for attempt in range(_LEDGER_READ_TRIES):
+        try:
+            return await read(session_ids)
+        except ConnectionError:
+            if attempt == _LEDGER_READ_TRIES - 1:
+                raise
+            logger.warning(
+                "the ledger read could not connect (try %d of %d); retrying in %.0fs",
+                attempt + 1,
+                _LEDGER_READ_TRIES,
+                _LEDGER_RETRY_SECONDS,
+            )
+            await asyncio.sleep(_LEDGER_RETRY_SECONDS)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 async def _when_booked(
     read: Callable[[Sequence[str]], Awaitable[dict[str, _Booked]]], session_ids: Sequence[str]
 ) -> dict[str, _Booked]:
@@ -280,7 +311,7 @@ async def _when_booked(
     interval = settings.eval_delegation_ledger_wait_seconds / attempts
     booked: dict[str, _Booked] = {}
     for attempt in range(attempts):
-        booked = await read(session_ids)
+        booked = await _read_through_blips(read, session_ids)
         if wanted <= set(booked):
             return booked
         if interval > 0 and attempt < attempts - 1:
