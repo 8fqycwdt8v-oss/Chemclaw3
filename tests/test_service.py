@@ -2262,6 +2262,7 @@ def test_every_session_scoped_route_is_ownership_gated() -> None:
         ("/sessions/{session_id}/exhibits", "GET"),
         ("/sessions/{session_id}/exhibits", "POST"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}", "GET"),
+        ("/sessions/{session_id}/exhibits/{exhibit_id}", "DELETE"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/revisions", "GET"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/revisions", "POST"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/diff", "GET"),

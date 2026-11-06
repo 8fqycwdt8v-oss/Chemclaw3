@@ -258,6 +258,12 @@ def _probes(ids: Ids) -> list[Probe]:
             201,
             kwargs={"json": {"parent_revision": 1, "spec": table}},
         ),
+        Probe(
+            ("DELETE", "/sessions/{session_id}/exhibits/{exhibit_id}"),
+            f"/sessions/{s}/exhibits/{x}",
+            204,
+            last=True,
+        ),
         # --- jobs, waits and mailboxes -------------------------------------------------------
         Probe(
             ("GET", "/jobs"), "/jobs", 200, (200,), own_contains=ids.job, foreign_excludes=ids.job
