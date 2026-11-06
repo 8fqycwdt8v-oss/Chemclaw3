@@ -578,3 +578,31 @@ def test_the_agent_builder_tells_only_a_gated_profile(
     middleware = langgraph_agent._harness_middleware(AgentProfile(name="default"))
     todo = next(m for m in middleware if isinstance(m, ScopedTodoListMiddleware))
     assert (GATE_GUIDANCE in todo.system_prompt) is told
+
+
+def test_the_shipped_computation_profile_carries_the_card_guidance_and_can_write_a_plan() -> None:
+    """Where the prose plan was seen (`computation`, live e2e 03), the text and the tool both reach.
+
+    The profile narrows its tools with an allow-list that does not name `write_todos`, and a
+    narrowed profile refuses undeclared writes; neither may take the plan-writing tool away, or no
+    wording could raise the card.
+    """
+    from chemclaw.agent import langgraph_agent
+    from chemclaw.agent.plan_gate import gate_applies
+    from chemclaw.agent.plan_scope import GATE_GUIDANCE
+    from chemclaw.agent.profile_discovery import load_profiles
+    from chemclaw.agent.profiles import get_profile
+    from chemclaw.agent.tool_authz import undeclared_write_refusal
+
+    load_profiles()
+    profile = get_profile("computation")
+    assert gate_applies(profile), "the computation profile is meant to run plan_only"
+    todo = next(
+        m
+        for m in langgraph_agent._harness_middleware(profile)
+        if isinstance(m, ScopedTodoListMiddleware)
+    )
+    assert GATE_GUIDANCE in todo.system_prompt
+    assert "write_todos" in [tool.name for tool in todo.tools]
+    assert profile.tool_names is not None and "write_todos" not in profile.tool_names
+    assert undeclared_write_refusal("write_todos", frozenset(profile.tool_names)) is None
