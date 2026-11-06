@@ -9,7 +9,7 @@ services:
   postgres:
     # pgvector image so the fingerprint store (Phase 3) and QM cache (step 1.10)
     # share one database. `bit(2048)` + HNSW needs pgvector >= 0.7.
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg16
     # The release's own sizing, not the stock 100 (`deploy/README.md` § Postgres: "a stock
     # `max_connections=100` refuses this release at full scale"). The live lane's connectors,
     # workers and front door, a second front door for an evaluation, and Temporal's pools hold ~90
