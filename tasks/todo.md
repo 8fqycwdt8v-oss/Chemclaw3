@@ -820,3 +820,17 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] B-8 a Temporal outage leaves the lists and `/activity` at 200 (test); per-process reconcile bound in the ADR
 - [x] B-9 gates re-run, openapi regenerated
 - Review: `Settings` fields avoided again (`.env.example` rule): `AWAITING_REPORTED_MAX` is a module constant beside the others.
+
+## Artefact follow-ups from the UI hardening (2026-11-06)
+
+Source: the three-way review of the artefact feature and `Chemclaw3_ui` PR #188. One PR here, then
+one in `Chemclaw3_ui` against the new contract.
+
+- [x] Scripts stay on by default (the owner's answer of 2026-11-06): the first change of this
+      branch, which made the docs say off and added a superseding ADR, is undone; no ADR is owed.
+- [x] Declare the 409 bodies (`stale_revision`, `exhibit_limit`) on the two artefact POSTs;
+      `make openapi`.
+- [x] `DELETE /sessions/{id}/exhibits/{xid}`: hard delete (revisions cascade), owner or creator,
+      204, pushed as `op: "deleted"`; store Protocol + both stores; tests incl. Postgres.
+- [x] ADR for the delete (hard vs tombstone).
+- [ ] `make lint type test` green with Postgres up, skips reported.

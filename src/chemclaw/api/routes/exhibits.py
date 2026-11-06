@@ -4,7 +4,9 @@ A person's edit is a REST write recorded with `author_kind="human"`; the agent l
 next turn (`agent/exhibit_notes`). Session-scoped through `resolve_session`: the owner or a member,
 anybody else the same 404 as an unknown id. Members may revise, and each revision records its
 author. A write based on anything but the head revision is a 409 `{"code": "stale_revision",
-"head_revision": N}`. Each write records author, kind, time and correlation id on the revision row
+"head_revision": N}`; both refusal bodies are declared in the contract (`StaleRevisionOut`,
+`ExhibitLimitOut`). The session's owner or the artefact's creator may delete it, revisions and
+all. Each write records author, kind, time and correlation id on the revision row
 and emits one `exhibit.*` log event; no route writes an `AuditEvent`.
 """
 
@@ -18,6 +20,7 @@ from fastapi import FastAPI, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from chemclaw.agent.session_events import record_session_event
+from chemclaw.agent.session_store import owner_permits
 from chemclaw.api import app as front_door
 from chemclaw.api.deps import CurrentSession, CurrentUser
 from chemclaw.api.events import ExhibitEvent
@@ -86,6 +89,38 @@ class ExhibitRevisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class StaleRevisionDetail(BaseModel):
+    """Why a revision was refused: it was written against `parent_revision`, not the head."""
+
+    code: Literal["stale_revision"] = "stale_revision"
+    head_revision: int
+
+
+class StaleRevisionOut(BaseModel):
+    """The 409 body of a stale revision — the head a client diffs against and rebases onto."""
+
+    detail: StaleRevisionDetail
+
+
+class ExhibitLimitDetail(BaseModel):
+    """Why a write was refused: the session holds as many artefacts as this deployment allows."""
+
+    code: Literal["exhibit_limit"] = "exhibit_limit"
+    message: str
+
+
+class ExhibitLimitOut(BaseModel):
+    """The 409 body of a write over the session's artefact cap."""
+
+    detail: ExhibitLimitDetail
+
+
+def _limit_refusal(exc: ExhibitLimit) -> HTTPException:
+    """The `exhibit_limit` 409, in its declared shape."""
+    record_refusal("exhibit_limit")
+    return HTTPException(status_code=409, detail=ExhibitLimitDetail(message=str(exc)).model_dump())
+
+
 class ExhibitRevisionsOut(BaseModel):
     """An artefact's history, oldest first."""
 
@@ -137,10 +172,7 @@ async def create_exhibit_route(
             chemist_figures=introduced,
         )
     except ExhibitLimit as exc:
-        record_refusal("exhibit_limit")
-        raise HTTPException(
-            status_code=409, detail={"code": "exhibit_limit", "message": str(exc)}
-        ) from exc
+        raise _limit_refusal(exc) from exc
     await _announce(view, "created")
     return await resolved_view(view)
 
@@ -232,7 +264,7 @@ async def post_exhibit_revision(
     except StaleRevision as exc:
         record_refusal("stale_revision")
         raise HTTPException(
-            status_code=409, detail={"code": "stale_revision", "head_revision": exc.head}
+            status_code=409, detail=StaleRevisionDetail(head_revision=exc.head).model_dump()
         ) from exc
     except UnknownExhibit as exc:
         record_refusal("not_found")
@@ -241,12 +273,48 @@ async def post_exhibit_revision(
         record_refusal("invalid")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ExhibitLimit as exc:
-        record_refusal("exhibit_limit")
-        raise HTTPException(
-            status_code=409, detail={"code": "exhibit_limit", "message": str(exc)}
-        ) from exc
+        raise _limit_refusal(exc) from exc
     await _announce(view, "revised")
     return await resolved_view(view)
+
+
+async def delete_exhibit(
+    session_id: str, exhibit_id: ExhibitId, principal: CurrentUser, live: CurrentSession
+) -> Response:
+    """Delete an artefact and its revisions — the session's owner or the artefact's creator.
+
+    A member who did neither gets a 403 (they can see it); anybody else the same 404 as an unknown
+    id. The session's other tabs are told (`op: "deleted"`); the agent's next turn no longer lists
+    it.
+    """
+    store = default_exhibit_store()
+    current = await store.view(session_id, exhibit_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail=_missing(exhibit_id, 0))
+    if not (owner_permits(live.owner, principal.oid) or current.created_by == principal.oid):
+        record_refusal("forbidden")
+        raise HTTPException(
+            status_code=403,
+            detail="only the session's owner or the artefact's creator may delete it",
+        )
+    removed = await store.delete(session_id, exhibit_id)
+    if removed is None:
+        # Deleted by somebody else between the read and the delete: gone either way.
+        raise HTTPException(status_code=404, detail=_missing(exhibit_id, 0))
+    record_write(current, "deleted")
+    await _push(
+        ExhibitEvent(
+            exhibit_id=removed.exhibit_id,
+            revision=removed.head_revision,
+            kind=removed.kind,
+            title=removed.title,
+            op="deleted",
+            author_kind="human",
+            author=principal.oid,
+        ),
+        session_id,
+    )
+    return Response(status_code=204)
 
 
 async def export_exhibit(
@@ -344,27 +412,34 @@ async def _announce(view: ExhibitView, op: Literal["created", "revised"]) -> Non
     the committed write. No mailbox under the in-memory store.
     """
     record_write(view, op)
+    await _push(
+        ExhibitEvent(
+            exhibit_id=view.exhibit_id,
+            revision=view.revision,
+            kind=view.kind,
+            title=view.title,
+            op=op,
+            author_kind=view.author_kind,
+            author=view.author,
+        ),
+        view.session_id,
+    )
+
+
+async def _push(event: ExhibitEvent, session_id: str) -> None:
+    """Put one artefact event in the session's push mailbox; a failure is counted, never raised."""
     if settings.session_store != "postgres":
         return
-    event = ExhibitEvent(
-        exhibit_id=view.exhibit_id,
-        revision=view.revision,
-        kind=view.kind,
-        title=view.title,
-        op=op,
-        author_kind=view.author_kind,
-        author=view.author,
-    )
     try:
-        await record_session_event(view.session_id, PUSH_KIND, event.model_dump(exclude={"type"}))
+        await record_session_event(session_id, PUSH_KIND, event.model_dump(exclude={"type"}))
     except Exception:
         degraded(
             logger,
             "exhibits",
-            "could not push artefact %s revision %d to session %s's other tabs",
-            view.exhibit_id,
-            view.revision,
-            view.session_id,
+            "could not push artefact %s (%s) to session %s's other tabs",
+            event.exhibit_id,
+            event.op,
+            session_id,
         )
 
 
@@ -381,11 +456,31 @@ def register(app: FastAPI) -> None:
     """
     app.get("/exhibits")(list_my_exhibits)
     app.get("/sessions/{session_id}/exhibits")(list_exhibits)
-    app.post("/sessions/{session_id}/exhibits", status_code=201)(create_exhibit_route)
+    app.post(
+        "/sessions/{session_id}/exhibits",
+        status_code=201,
+        responses={409: {"model": ExhibitLimitOut, "description": "The session's artefact cap"}},
+    )(create_exhibit_route)
     app.get("/sessions/{session_id}/exhibits/{exhibit_id}")(get_exhibit)
     app.get("/sessions/{session_id}/exhibits/{exhibit_id}/revisions")(list_revisions)
-    app.post("/sessions/{session_id}/exhibits/{exhibit_id}/revisions", status_code=201)(
-        post_exhibit_revision
-    )
+    app.post(
+        "/sessions/{session_id}/exhibits/{exhibit_id}/revisions",
+        status_code=201,
+        responses={
+            409: {
+                "model": StaleRevisionOut | ExhibitLimitOut,
+                "description": "A stale base revision, or the session's artefact cap",
+            }
+        },
+    )(post_exhibit_revision)
+    app.delete(
+        "/sessions/{session_id}/exhibits/{exhibit_id}",
+        status_code=204,
+        response_class=Response,
+        responses={
+            403: {"description": "A member who neither owns the session nor created the artefact"},
+            404: {"description": "No such artefact in this session"},
+        },
+    )(delete_exhibit)
     app.get("/sessions/{session_id}/exhibits/{exhibit_id}/diff")(get_exhibit_diff)
     app.get("/sessions/{session_id}/exhibits/{exhibit_id}/export.{fmt}")(export_exhibit)
