@@ -72,10 +72,10 @@ from chemclaw.api.state import (
     _release_turn_claim,
     _release_turn_slot,
     _start_turn_lease,
-    _take_event_stream_slot,
     _waiting_besides,
     claim_holder,
     state,
+    take_event_stream_slot,
 )
 from chemclaw.core import bookkeeping
 from chemclaw.core.config import settings
@@ -86,6 +86,9 @@ from chemclaw.exhibits.models import ExhibitRef, UnknownExhibit
 from chemclaw.spend.limits import BudgetExceeded, check_thread_size, refused_metric
 
 logger = logging.getLogger(__name__)
+
+#: Response header on a budget 429 saying whose budget ran out: `session` or `account`.
+BUDGET_SCOPE_HEADER = "X-Budget-Scope"
 
 # How many times a turn asks for a deployment-wide slot within the admission timeout: a polling
 # cadence of the window, not a limit.
@@ -678,6 +681,7 @@ async def _start_turn(
                     code="budget_exhausted",
                     retryable=False,
                     correlation_id=correlation_id,
+                    scope=exc.scope,
                 )
                 yield sse_frame(refused)
                 return
@@ -790,7 +794,11 @@ async def _start_turn(
             await check_thread_size(session_id)
         except BudgetExceeded as exc:
             METRICS.increment(refused_metric(exc))
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
+            # The scope rides in a header so `detail` stays the string clients already read; with
+            # no `Retry-After`, which is what marks this 429 as a budget rather than a rate.
+            raise HTTPException(
+                status_code=429, detail=str(exc), headers={BUDGET_SCOPE_HEADER: exc.scope}
+            ) from exc
         # The durable claim, on the fast path. A failed checkout raises `ConnectionError` and is
         # shed as a 503 (fail closed, retryably). A turn on another replica sends this message into
         # the line below.
@@ -1203,7 +1211,7 @@ async def _watch(
             ),
             headers={"Retry-After": _retry_after_hint()},
         )
-    release_slot = _take_event_stream_slot(front.event_streams, principal.oid)
+    release_slot = take_event_stream_slot(front.event_streams, principal.oid)
     if release_slot is None:
         METRICS.increment("chemclaw_event_streams_rejected_total")
         raise HTTPException(
@@ -1315,7 +1323,7 @@ async def _watch_elsewhere(
     relay = front.turn_relay
     if relay is None:  # `_held_elsewhere` found a holding, so there is a relay
         raise HTTPException(status_code=404, detail="no turn is running for this session")
-    release_slot = _take_event_stream_slot(front.event_streams, principal.oid)
+    release_slot = take_event_stream_slot(front.event_streams, principal.oid)
     if release_slot is None:
         METRICS.increment("chemclaw_event_streams_rejected_total")
         raise HTTPException(
@@ -1447,7 +1455,20 @@ def register(app: FastAPI) -> None:
             200: {
                 "description": "One SSE frame per turn event.",
                 "content": {"text/event-stream": {"schema": {"$ref": TURN_EVENT_REF}}},
-            }
+            },
+            429: {
+                "description": "Refused before the turn started. With `Retry-After` it is a rate "
+                "or capacity limit and asking again later can work. Without it a budget is spent "
+                "and `X-Budget-Scope` says whose: this `session`'s own (a new conversation helps) "
+                "or the person's `account` window (nothing helps until it rolls).",
+                "headers": {
+                    "Retry-After": {"schema": {"type": "string"}, "description": "Seconds."},
+                    BUDGET_SCOPE_HEADER: {
+                        "schema": {"type": "string", "enum": ["session", "account"]},
+                        "description": "Whose budget ran out; present only on a budget refusal.",
+                    },
+                },
+            },
         },
     )(post_message)
     app.post("/sessions/{session_id}/turn/stop", response_model_exclude_defaults=True)(stop_turn)

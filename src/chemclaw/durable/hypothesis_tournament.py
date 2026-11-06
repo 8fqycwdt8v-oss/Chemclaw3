@@ -38,6 +38,7 @@ with workflow.unsafe.imports_passed_through():
     from chemclaw.durable.connector_job import ConnectorJobInput, ConnectorJobResult, JobTerms
     from chemclaw.durable.governed_launch import audited_launch
     from chemclaw.durable.job_record import JobRecord, record_job
+    from chemclaw.durable.launch_close import close_launches_on_end
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
     from chemclaw.durable.template_job import TemplateRunInput, TemplateRunResult
     from chemclaw.hypotheses.dispatch import SWEEPABLE_FIELDS, Dispatch
@@ -1248,7 +1249,15 @@ class HypothesisTournamentWorkflow:
 
     @workflow.run
     async def run(self, request: TournamentRequest) -> ConnectorJobResult:
-        """Run the tournament and return the ranked field in a pollable envelope."""
+        """Run the tournament and return the ranked field in a pollable envelope.
+
+        A failure or cancel also ends the launches that asked for it; a success is closed by the
+        run record `_record_run` writes.
+        """
+        return await close_launches_on_end(self._rank(request), on_success=False)
+
+    async def _rank(self, request: TournamentRequest) -> ConnectorJobResult:
+        """The tournament itself, stage by stage."""
         limits = await workflow.execute_activity(
             resolve_field_limits,
             start_to_close_timeout=timedelta(seconds=settings.activity_timeout_seconds),

@@ -55,6 +55,16 @@ class AgentSettings(BaseSettings):
     # the smallest target window (128k) - `llm_max_tokens`; `tests/test_compaction.py`
     # (`BUDGET_THREAD_ALLOWANCE`, `SMALLEST_TARGET_WINDOW`) asserts it.
     agent_context_token_budget: int = Field(default=119_300, ge=1)
+    # The share of a *declared* `llm_context_window_tokens` the conversation budget may use when the
+    # deployment sets neither `agent_context_token_budget` nor `agent_tool_result_clear_trigger`.
+    # The two defaults above are sized for a 128k window; on a 1M-window model they cleared tool
+    # results on 84 of 227 turns in the 2026-10-30 live run, so the model said results had "dropped
+    # out of view" and re-read or denied data it had just fetched. 0.4 of 1,048,576 is 419,430
+    # billed tokens: far from the window, so the provider limit is never the thing that bites, yet
+    # bounded, because spend grows with the thread even when it is cached. Applies only above the
+    # 128k default (a smaller window keeps the defaults); an explicit budget or trigger wins.
+    # `Settings._budgets_follow_a_large_window` is the one place it is read.
+    agent_context_window_fraction: float = Field(default=0.4, gt=0, le=0.9)
     agent_keep_last_tool_groups: int = Field(default=2, ge=0)
     agent_keep_last_conversation_groups: int = Field(default=0, ge=0)
     # Threshold of the lossless edit (`ClearToolUsesEdit`: results become placeholders the model can

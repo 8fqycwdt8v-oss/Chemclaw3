@@ -1,0 +1,11 @@
+-- Which run of a workflow a launch row stands for (`job_launches`, 137).
+--
+-- A workflow id can be reused: a relaunch after a failed run starts a new run under the same id,
+-- and a late closer of the earlier run (a retried push-back, a reconcile that read the old run's
+-- status) must not end the new run's launch. `run_id` is Temporal's run id of the run the row was
+-- registered for; every closer names the run it knows, and a close touches only that run's rows.
+--
+-- `''` means the registrant could not learn the run id (Temporal did not answer). Such a row is
+-- closed by any closer, and a close that names no run (the operator's cancel) closes any row: both
+-- fall back to the job-wide close the table had before this column.
+ALTER TABLE job_launches ADD COLUMN IF NOT EXISTS run_id TEXT NOT NULL DEFAULT '';

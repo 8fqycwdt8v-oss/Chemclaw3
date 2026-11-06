@@ -268,10 +268,16 @@ class LiveDriver:
     (`turn_costs`) of the sessions the run opened, so tokens and cost are what was billed.
     """
 
-    def __init__(self, urls: dict[str, str], directory: Path) -> None:
-        """`urls` maps each arm to its front door; transcripts go under `directory`."""
+    def __init__(self, urls: dict[str, str], directory: Path, profile: str | None = None) -> None:
+        """`urls` maps each arm to its front door; transcripts go under `directory`.
+
+        `profile` names the agent profile every probe's session opens with in both arms (`None`, the
+        default agent). A batch that edits text only one profile reads is measured under it: the
+        2026-11-06 plan-card batch failed on `computation` and was invisible on the default agent.
+        """
         self._urls = urls
         self._directory = directory
+        self._profile = profile
 
     async def run_once(self, arm: str, run: int, probes: list[Probe]) -> list[GradedProbe]:
         """Ask `probes` of the arm's front door, grade them, and join the ledger."""
@@ -281,6 +287,7 @@ class LiveDriver:
             probes,
             base_url=self._urls[arm],
             transcript_dir=str(self._directory / arm / f"run-{run}"),
+            profile=self._profile,
         )
         if all(outcome.transport_error for outcome in outcomes):
             raise Unreached(f"no probe reached {self._urls[arm]} ({arm} run {run})")
@@ -466,14 +473,15 @@ def decide(
     return decision, metrics
 
 
-def evidence_line(*, dry_run: bool, runs: int, probes: int) -> str:
+def evidence_line(*, dry_run: bool, runs: int, probes: int, profile: str | None = None) -> str:
     """What the table was measured on, printed above it; a dry run says it is not evidence."""
     if dry_run:
         return DRY_RUN_LABEL
+    agent = f"profile `{profile}`" if profile else "the default agent"
     return (
         f"Live evaluation: gateway `{settings.llm_base_url}`, model `{settings.llm_model}`, judge "
-        f"`{judge_model()}`; {runs} runs per arm over {probes} probes, control and candidate "
-        "alternating."
+        f"`{judge_model()}`, {agent}; {runs} runs per arm over {probes} probes, control and "
+        "candidate alternating."
     )
 
 
@@ -672,7 +680,9 @@ async def evaluate(args: argparse.Namespace) -> int:
             driver = DryRunDriver(args.dry_run_shift, args.dry_run_drop)
         else:
             driver = LiveDriver(
-                {CONTROL: args.control_url, CANDIDATE: args.candidate_url}, directory
+                {CONTROL: args.control_url, CANDIDATE: args.candidate_url},
+                directory,
+                profile=args.profile,
             )
             overlay = Path(args.candidate_overlay) if args.candidate_overlay else None
             async with httpx.AsyncClient(
@@ -697,7 +707,9 @@ async def evaluate(args: argparse.Namespace) -> int:
         return EXIT_UNDECIDED
 
     gate_passed = not args.skip_offline
-    evidence = evidence_line(dry_run=dry_run, runs=args.runs, probes=len(probes))
+    evidence = evidence_line(
+        dry_run=dry_run, runs=args.runs, probes=len(probes), profile=args.profile
+    )
     report = "\n\n".join(
         [render_table(decision, evidence=evidence), gate_report(gate, skipped=args.skip_offline)]
     )
@@ -853,6 +865,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--buckets", default="A,B,C", help="probe buckets to ask (C feeds refusals)"
     )
     parser.add_argument("--only", default=None, help="comma-separated probe ids or section numbers")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="agent profile every probe's session opens with, in both arms (default: the default "
+        "agent); use it when the batch edits text only that profile reads",
+    )
     parser.add_argument(
         "--sample",
         type=int,

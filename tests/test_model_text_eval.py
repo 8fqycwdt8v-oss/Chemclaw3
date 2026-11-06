@@ -538,7 +538,9 @@ def _live(
 
     monkeypatch.setattr(cli, "check_arms", arms_differ)
     monkeypatch.setattr(
-        cli, "LiveDriver", lambda urls, directory: cli.DryRunDriver(candidate_shift=0.3)
+        cli,
+        "LiveDriver",
+        lambda urls, directory, profile=None: cli.DryRunDriver(candidate_shift=0.3),
     )
     out = tmp_path / "out"
     code = cli.main(
@@ -667,3 +669,71 @@ def test_a_dry_run_whose_candidate_loses_probes_is_blocked_by_coverage(tmp_path:
     assert arms["candidate"]["share"] > DEFAULT_MAX_DROP_SHARE
     assert coverage["report"]["common"] < coverage["report"]["selected"]
     assert "probes dropped (share)" in summary
+
+
+def test_a_named_profile_reaches_every_probe_session_in_both_arms(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--profile` reaches `run_probes`, so a profile-only text batch is measured where it acts.
+
+    The 2026-11-06 plan-card batch edited text only a gated profile reads; run on the default agent
+    the control already produced the plan card, so the evaluation could not see the change.
+    """
+    from chemclaw.cli import model_text_eval as cli
+    from chemclaw.evals import delegation_run
+
+    seen: list[str | None] = []
+
+    async def fake_run_probes(probes: Any, **kwargs: Any) -> list[Any]:
+        seen.append(kwargs.get("profile"))
+        return []
+
+    async def no_spend(session_ids: Any) -> dict[str, Any]:
+        return {}
+
+    async def no_grades(probes: Any, outcomes: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(cli, "run_probes", fake_run_probes)
+    monkeypatch.setattr(cli, "_grade_all", no_grades)
+    monkeypatch.setattr(delegation_run, "spend_by_session_when_booked", no_spend)
+    driver = cli.LiveDriver(
+        {"control": "http://c", "candidate": "http://k"}, tmp_path, "computation"
+    )
+    with pytest.raises(cli.Unreached):
+        asyncio.run(driver.run_once("control", 1, []))
+    assert seen == ["computation"]
+    assert cli._parse_args(["--profile", "computation"]).profile == "computation"
+    assert cli._parse_args([]).profile is None
+    assert "profile `computation`" in cli.evidence_line(
+        dry_run=False, runs=5, probes=8, profile="computation"
+    )
+
+
+def test_a_ledger_read_rides_out_a_dropped_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connection failure at the ledger read is retried; a lasting one still raises."""
+    from chemclaw.evals import delegation_run
+
+    monkeypatch.setattr(delegation_run, "_LEDGER_RETRY_SECONDS", 0.0)
+    calls = {"n": 0}
+
+    async def flaky(session_ids: Any) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionError("port-forward down")
+        return {"s1": 1}
+
+    assert asyncio.run(delegation_run._read_through_blips(flaky, ["s1"])) == {"s1": 1}
+    assert calls["n"] == 3
+
+    async def down(session_ids: Any) -> dict[str, Any]:
+        raise ConnectionError("still down")
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(delegation_run._read_through_blips(down, ["s1"]))
+
+    async def broken(session_ids: Any) -> dict[str, Any]:
+        raise ValueError("a query fault is not a blip")
+
+    with pytest.raises(ValueError):
+        asyncio.run(delegation_run._read_through_blips(broken, ["s1"]))

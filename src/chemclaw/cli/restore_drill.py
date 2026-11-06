@@ -40,7 +40,7 @@ from chemclaw.core.config import settings
 from chemclaw.core.restore_check import Check, failed, passed, skipped
 
 #: Same images as `infra/docker-compose.yml`; `tests/test_restore_drill.py` holds them equal.
-PG_IMAGE = "pgvector/pgvector:pg16"
+PG_IMAGE = "pgvector/pgvector:0.8.7-pg16"
 TEMPORAL_IMAGE = "temporalio/auto-setup:1.25.2"
 
 #: Every resource of every run carries this label (value: the run id), which is how cleanup finds

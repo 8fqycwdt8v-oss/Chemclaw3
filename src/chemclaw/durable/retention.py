@@ -231,6 +231,15 @@ _NOT_PRUNED: dict[str, str] = {
     # Bounded by construction — the row count cannot run away, so there is nothing to bound.
     "schema_migrations": "never: the ledger is the record of its own work, and the runtime role "
     "cannot write it at all",
+    "job_launches": "cascades from `session_owners` (137): a launch is a conversation's own row, "
+    "removed with it by the sweep that prunes ownership. One row per (job, requesting "
+    "conversation), closed in place when the run ends, so the table is bounded by the "
+    "conversations kept",
+    "projects": "refused: a person's own folders (138), made on purpose and still in use, so no "
+    "clock may delete one. Removed by their owner (`DELETE /projects/{id}`) or erased with them "
+    "(`leaver._ERASE`); bounded per person by the project cap (`PROJECTS_MAX_PER_USER`)",
+    "session_placement": "cascades from `session_owners` and from `projects` (138): a placement "
+    "goes with the conversation it files or the project it files into",
     "sync_cursors": "one row per ingest source, so bounded by the source count",
     "corpus_cursors": "one row per append-only corpus source, so bounded by the source count; "
     "deleting a row is the supported way to force a full re-walk",

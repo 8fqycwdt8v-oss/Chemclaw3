@@ -16,8 +16,9 @@ which command to run. Output is sorted and indented, so two runs produce the sam
 - Every route, with its request and response model under `components.schemas`.
 - **The turn events.** `TurnEvent` is a `oneOf` of every event model, with
   `discriminator.propertyName: type`; each `text/event-stream` response (`POST
-  /sessions/{id}/messages`, `GET /sessions/{id}/turn/stream`, `GET /sessions/{id}/events`) points
-  at it. A frame's SSE `event:` name equals the body's `type`. Fields with a default are optional
+  /sessions/{id}/messages`, `GET /sessions/{id}/turn/stream`, `GET /sessions/{id}/events`, `GET
+  /events`) points at it. `GET /events` is the per-person stream: every frame's SSE `id:` is its resume
+  cursor and carries a `session_id`; the first frame, `stream_ready`, names the position the connection reads from, and a `cursor` different from the one sent means re-read `GET /activity`. It is 501 where there is no durable session store; its 429 is either the rate limit (`Retry-After`) or the per-user stream cap (`X-Chemclaw-Stream-Cap: 1`, no `Retry-After`). `job_failed` carries `outcome` (`failed`, `cancelled`, `unknown`) on that stream. A frame's SSE `event:` name equals the body's `type`. Fields with a default are optional
   in the schema: a reader must tolerate their absence in an older stored event, though the current
   serialiser always sends them.
 - `ProtocolReadout`, `ProtocolReceipt`, `ArmRow`: the payload of the protocol read tool, rendered by

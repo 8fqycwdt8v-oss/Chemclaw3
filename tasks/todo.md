@@ -790,3 +790,33 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] shipped `data/access/roles.yaml` (viewer, chemist-development, chemist-medchem, admin)
 - [x] tests, ADR, docs
 - [x] hide unauthorized tools from the model's surface; durable roles (signed payload)
+
+## Multi-project activity: backend (B1-B5)
+- [x] B1 `job_launches` (137): registered beside every `record_job_started`, closed by `record_job` and the push-back writer, reconciled on `GET /activity`
+- [x] B2 `GET /activity`: one bounded statement over owned and admitted sessions
+- [x] B3 `GET /events`: one resumable stream per person, claims nothing; retention of consumed rows checked (kept at the shipped 0)
+- [x] B4 `SessionSummary` flags, `session_id` on push-back frames, `scope` on a budget refusal, the stale 409 comment
+- [x] B5 `projects` and `session_placement` (138), `/projects`, `PATCH /sessions/{id}`, `GET /sessions?project=`
+- [x] tests, contract 2.1.0, ADRs, docs
+- Review: new tunables are module constants, not `Settings` fields (`agent/projects.py`, `agent/activity.py`, `agent/job_launches.py`, `api/routes/activity.py`), because adding a field requires a line in `.env.example`; a follow-up can promote them.
+
+## Multi-project activity: review fixes (R1-R6)
+- [x] R1 launch registry: status-only reconcile (C1), run identity (C4), register-then-probe (C5), dsn pass-through (C7), no-op store (C6), migration 139
+- [x] R2 closers: workflow failure/cancel closers, cancel route, reconcile from `/events`, the list paths and `/activity` (C2)
+- [x] R3 stream: cursor clamp + floor (C3), answerability filter (S2), straggler/claim/edge tests (T4, T5), two-tenant probe (S5)
+- [x] R4 projects: cap lock (S1), placement cleanup on member removal (S3), id/query lengths (S4), atomic PATCH (C8), isolation and parity tests (T1, T3, T8, T10)
+- [x] R5 budget scope tests (T11), OpenAPI responses (T12), erasure on Postgres (T13), ADR notes (C10), BACKLOG row, SQL comments
+- [x] R6 gates: lint, type, new and related tests, contract/golden/tenancy/layering/repo-map
+- Review: the fixes keep the tunables as module constants (BACKLOG row); `_session_connection` keeps its underscore (13 other modules import it); same-person-different-tenant isolation is the tenancy probe's, same-tenant isolation is SQL-owner scoping tested without RLS.
+
+## Multi-project activity: backend round 2 (B-1 to B-9)
+- [x] B-1 `GET /events` is 501 without a durable store (`GET /activity` stays an empty 200, as `GET /sessions`)
+- [x] B-2 the stream-cap 429 carries `X-Chemclaw-Stream-Cap: 1` and no `Retry-After`; the rate limit keeps `Retry-After`
+- [x] B-3 `job_failed.outcome` (`failed`, `cancelled`, `unknown`) on `GET /events`
+- [x] B-4 a completion's summary is the conversation's own push-back (migration 140 indexes the lookup), else the record's keys
+- [x] B-5 `newest_per_state` ends on the latest state; `session_count` counts only reachable, spoken-in filings
+- [x] B-6 stream position under RLS is the tenant's own; the global-sequence gap is an accepted weak signal (ADR)
+- [x] B-7 `awaiting_reported` is a bounded LRU on both streams
+- [x] B-8 a Temporal outage leaves the lists and `/activity` at 200 (test); per-process reconcile bound in the ADR
+- [x] B-9 gates re-run, openapi regenerated
+- Review: `Settings` fields avoided again (`.env.example` rule): `AWAITING_REPORTED_MAX` is a module constant beside the others.

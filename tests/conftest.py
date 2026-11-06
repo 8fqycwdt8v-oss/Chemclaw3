@@ -36,6 +36,7 @@ from tests.pg import (
     database_dsn,
     drop_test_schema,
     ensure_database,
+    forget_conversation_rows,
     schema_dsn,
     worker_database,
 )
@@ -160,6 +161,17 @@ def isolated_postgres_schema() -> Iterator[None]:
     finally:
         patch.undo()
         asyncio.run(drop_test_schema(base_dsn))
+
+
+@pytest.fixture
+def leaves_no_conversations() -> Iterator[None]:
+    """Empty the conversation tables after the test, pass or fail.
+
+    For a file whose tests write sessions, launches or projects into the process's shared schema
+    under names other files also use (`alice`): `pytestmark = pytest.mark.usefixtures(...)`.
+    """
+    yield
+    forget_conversation_rows()
 
 
 @pytest.fixture(autouse=True)

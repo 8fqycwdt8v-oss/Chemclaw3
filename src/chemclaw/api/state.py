@@ -268,7 +268,7 @@ def _waiting_besides(waiters: dict[tuple[str, str], int], actor: str, *, besides
     )
 
 
-def _take_event_stream_slot(streams: dict[str, int], actor: str) -> Callable[[], None] | None:
+def take_event_stream_slot(streams: dict[str, int], actor: str) -> Callable[[], None] | None:
     """Take one of `actor`'s long-lived stream slots, or `None` when a cap is already reached.
 
     One ledger for every stream a person can hold open indefinitely (push-back streams and followed

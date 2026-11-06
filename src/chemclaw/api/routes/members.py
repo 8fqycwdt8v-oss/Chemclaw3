@@ -9,12 +9,16 @@ A stranger gets the gate's 404.
 
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Path, Response
+from fastapi import FastAPI, HTTPException, Path, Request, Response
 
+from chemclaw.agent.activity import SessionFlags, flags_after_reconcile
+from chemclaw.agent.projects import project_store
 from chemclaw.agent.session_members import session_member_store
-from chemclaw.agent.session_store import owner_permits
+from chemclaw.agent.session_store import SessionOwnerStore, owner_permits
+from chemclaw.api import app as front_door
 from chemclaw.api.deps import CurrentSession, CurrentUser, require_owner
 from chemclaw.api.schemas import SessionMemberOut, SessionMembersOut, SharedSessionSummary
+from chemclaw.api.state import state
 
 # The member's Entra object id, as the owner names it. Stripped for `Principal.oid`'s reason: the
 # turn reads its actor stripped, so a padded id stored here would name a person no request can be.
@@ -61,18 +65,36 @@ async def remove_member(
         require_owner(live, principal, session_id, "remove somebody else")
     if not await session_member_store().remove(session_id, member):
         raise HTTPException(status_code=404, detail="not a member of this session")
+    # Their filing of it goes with their access: a placement they can no longer reach would still
+    # count in their project.
+    await project_store().place(member, session_id, None)
     return Response(status_code=204)
 
 
-async def shared_sessions(principal: CurrentUser) -> list[SharedSessionSummary]:
+async def shared_sessions(request: Request, principal: CurrentUser) -> list[SharedSessionSummary]:
     """Every session somebody else owns that the caller has been let into, newest admission first.
 
-    The counterpart to `GET /sessions`, which lists only owned sessions. Unpaged.
+    The counterpart to `GET /sessions`, which lists only owned sessions. Unpaged. Each row says
+    whether a turn is running on it, how many of its jobs run, and where the caller filed it.
     """
     shared = await session_member_store().shared_with(principal.oid)
+    flags = (
+        await flags_after_reconcile(
+            principal.oid, front_door.run_state, [row.session_id for row in shared]
+        )
+        if shared and isinstance(state(request).session_owners, SessionOwnerStore)
+        else {}
+    )
+    quiet = SessionFlags(turn_running=False, jobs_running=0, project_id=None)
     return [
         SharedSessionSummary(
-            session_id=row.session_id, owner=row.owner, title=row.title, added_at=row.added_at
+            session_id=row.session_id,
+            owner=row.owner,
+            title=row.title,
+            added_at=row.added_at,
+            turn_running=flags.get(row.session_id, quiet).turn_running,
+            jobs_running=flags.get(row.session_id, quiet).jobs_running,
+            project_id=flags.get(row.session_id, quiet).project_id,
         )
         for row in shared
     ]

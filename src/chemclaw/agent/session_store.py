@@ -614,6 +614,10 @@ _OWNER_LIST = (
 # First writer wins, in one statement: a title names a session after its opening question, and
 # `title IS NULL` lets the turn route call this unconditionally.
 _OWNER_TITLE = "UPDATE session_owners SET title = %s WHERE session_id = %s AND title IS NULL"
+# The owner's rename: unlike `_OWNER_TITLE` it overwrites, because a person naming their own
+# conversation outranks the name derived from its opening question.
+_OWNER_RENAME = "UPDATE session_owners SET title = %s WHERE session_id = %s"
+_OWNER_SUMMARY = "SELECT created_at, updated_at, title FROM session_owners WHERE session_id = %s"
 
 # The per-table predicate for deleting one session's rows.
 #
@@ -649,6 +653,10 @@ _SESSION_DELETE: dict[str, str] = {
     "session_members": "DELETE FROM session_members WHERE session_id = %(session_id)s",
     "plan_authors": "DELETE FROM plan_authors WHERE session_id = %(session_id)s",
     "session_turn_queue": "DELETE FROM session_turn_queue WHERE session_id = %(session_id)s",
+    # The conversation's running-job rows and everybody's filing of it
+    # (`infra/sql/137_job_launches.sql`, `138_projects.sql`); both cascade from `session_owners`.
+    "job_launches": "DELETE FROM job_launches WHERE session_id = %(session_id)s",
+    "session_placement": "DELETE FROM session_placement WHERE session_id = %(session_id)s",
     # Requests other replicas addressed to the session's running turn, and the frames in transit to
     # them (`infra/sql/121_session_turn_remotes.sql`); the frames cascade from the request.
     "session_turn_remotes": "DELETE FROM session_turn_remotes WHERE session_id = %(session_id)s",
@@ -661,6 +669,9 @@ _ACTOR_SCOPED_ONLY: dict[str, str] = {
     "store": "an agent memory outlives the session it was written in — that is what it is for",
     "store_vectors": "the embedding half of the same memory",
     "subscriptions": "a standing query belongs to the person, not to one conversation",
+    # A folder is the person's, holding conversations they were let into as well as their own;
+    # deleting one conversation removes its placement (`session_placement`) and not the folder.
+    "projects": "a project is the person's own folder, and outlives any conversation filed in it",
     "composed_workflows": (
         "a workflow the agent wrote down outlives the conversation that asked for it — that is "
         "the whole point of composing one, and deleting one session must not take the procedure "
@@ -1128,6 +1139,21 @@ class SessionOwnerStore:
             async with conn.cursor() as cur:
                 await cur.execute(_OWNER_TITLE, (title, session_id))
             await conn.commit()
+
+    async def rename(self, session_id: str, title: str) -> None:
+        """Replace a session's name (the owner's act; the route has already checked it)."""
+        async with self._connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(_OWNER_RENAME, (title, session_id))
+            await conn.commit()
+
+    async def summary(self, session_id: str) -> tuple[datetime, datetime | None, str | None] | None:
+        """`(created_at, updated_at, title)` of one session, or `None` when there is no such row."""
+        async with self._connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(_OWNER_SUMMARY, (session_id,))
+                row = await cur.fetchone()
+        return (row[0], row[1], row[2]) if row else None
 
     async def list_for_owner(
         self, owner: str | None

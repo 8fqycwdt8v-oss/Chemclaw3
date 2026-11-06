@@ -26,6 +26,7 @@ with workflow.unsafe.imports_passed_through():
     from chemclaw.core.role_claim import verified_roles
     from chemclaw.core.turn_signals import ExhibitSignal
     from chemclaw.durable.connector_job import ConnectorJobResult
+    from chemclaw.durable.launch_close import close_launches_on_end
     from chemclaw.durable.observation_jobs import workflow_safe_today
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
     from chemclaw.exhibits.models import (
@@ -363,6 +364,14 @@ class DevelopmentReportWorkflow:
 
     @workflow.run
     async def run(self, request: ReportRequest) -> ConnectorJobResult:
+        """Draft the report; a failure or cancel also ends the launches that asked for it.
+
+        A success is closed by the completion pushed to the asking session, so only the other ends
+        close here.
+        """
+        return await close_launches_on_end(self._draft(request), on_success=False)
+
+    async def _draft(self, request: ReportRequest) -> ConnectorJobResult:
         """Fan each section out to a child workflow, then record the assembled draft note.
 
         Every requested section appears in request order, a failed one as a `retrieval_failed`

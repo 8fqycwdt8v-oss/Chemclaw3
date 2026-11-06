@@ -8,9 +8,12 @@ through `chemclaw.api.deps` before doing anything (404 for a non-owner, no exist
 
 import logging
 import uuid
+from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
 
+from chemclaw.agent.activity import ActivityReader, SessionFlags, flags_after_reconcile
 from chemclaw.agent.attachments import (
     AttachmentError,
     AttachmentSummary,
@@ -20,15 +23,21 @@ from chemclaw.agent.attachments import (
     summarize,
 )
 from chemclaw.agent.profiles import DEFAULT_PROFILE, get_profile, registered_profile_names
+from chemclaw.agent.projects import PROJECT_ID_MAX_CHARS, ProjectStore, project_store
 from chemclaw.agent.session import TurnSession
 from chemclaw.agent.session_fork import SessionForkError, fork_session
-from chemclaw.agent.session_store import SessionOwnerStore, encode_session_cursor
+from chemclaw.agent.session_store import (
+    SessionOwnerStore,
+    decode_session_cursor,
+    encode_session_cursor,
+)
 from chemclaw.api import app as front_door
 from chemclaw.api.auth import Principal
 from chemclaw.api.deps import (
     CurrentSession,
     CurrentUser,
     OwnedSession,
+    require_owner,
     resolve_owned_session,
     resolve_session,
 )
@@ -36,6 +45,7 @@ from chemclaw.api.runner import settle_interrupted_turns
 from chemclaw.api.schemas import (
     SessionIn,
     SessionOut,
+    SessionPatchIn,
     SessionSummary,
     TranscriptMessage,
     _transcript,
@@ -182,15 +192,22 @@ async def list_sessions(
     principal: CurrentUser,
     response: Response,
     after: str = "",
+    project: Annotated[str | None, Query(max_length=PROJECT_ID_MAX_CHARS)] = None,
 ) -> list[SessionSummary]:
     """One page of the caller's own sessions, newest first — the conversation list.
 
     Read from the durable ownership registry `resolve_session` authorizes against (empty under the
     in-memory store), ordered by last activity; never-used sessions are not listed.
     `service_max_listed_sessions` is the page; `after` resumes from a keyset cursor, and
-    `X-Next-Cursor` on a full page says there may be more.
+    `X-Next-Cursor` on a full page says there may be more. Each row says whether a turn is running
+    on it, how many of its jobs are running and which of the caller's projects it is filed in.
+
+    `project` lists instead the conversations the caller filed in that project of theirs, shared
+    ones included (`owned` says which); a project that is not theirs is a 404.
     """
     owners: SessionOwners | None = state(request).session_owners
+    if project is not None:
+        return await _project_sessions(owners, principal, response, project, after)
     if owners is None:
         return []
     # Paging needs `page_for_owner`, which only the durable `SessionOwnerStore` has. Every shipped
@@ -206,18 +223,131 @@ async def list_sessions(
             # free.
             last_id, _, last_activity = rows[-1][:3]
             response.headers[_NEXT_CURSOR] = encode_session_cursor(last_activity, last_id)
+        flags = await flags_after_reconcile(
+            principal.oid, front_door.run_state, [row[0] for row in rows]
+        )
     elif after:
         raise HTTPException(status_code=422, detail="this session registry cannot resume a listing")
     else:
         rows = await owners.list_for_owner(principal.oid)
+        flags = {}
+    quiet = SessionFlags(turn_running=False, jobs_running=0, project_id=None)
     return [
         SessionSummary(
-            session_id=session_id, created_at=created_at, updated_at=updated_at, title=title
+            session_id=session_id,
+            created_at=created_at,
+            updated_at=updated_at,
+            title=title,
+            turn_running=flags.get(session_id, quiet).turn_running,
+            jobs_running=flags.get(session_id, quiet).jobs_running,
+            project_id=flags.get(session_id, quiet).project_id,
         )
         # The profile is not part of a session's summary (it feeds `GET /plans/pending`), so drop
         # it.
         for session_id, created_at, updated_at, title, _ in rows
     ]
+
+
+async def _project_sessions(
+    owners: SessionOwners | None,
+    principal: Principal,
+    response: Response,
+    project: str,
+    after: str,
+) -> list[SessionSummary]:
+    """The conversations `principal` filed in their project `project`, one keyset page.
+
+    404 for a project that is not theirs, before anything else is read, so the answer is the same
+    for a stranger's project and a made-up id.
+    """
+    store = project_store()
+    if await store.get(principal.oid, project) is None:
+        raise HTTPException(status_code=404, detail="no such project")
+    if not isinstance(owners, SessionOwnerStore):
+        return []
+    try:
+        cursor = decode_session_cursor(after) if after else None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="not a session cursor") from exc
+    rows = await store.sessions_in(
+        principal.oid, project, after=cursor, limit=settings.service_max_listed_sessions
+    )
+    if len(rows) == settings.service_max_listed_sessions:
+        response.headers[_NEXT_CURSOR] = encode_session_cursor(
+            rows[-1].updated_at, rows[-1].session_id
+        )
+    flags = await flags_after_reconcile(
+        principal.oid, front_door.run_state, [row.session_id for row in rows]
+    )
+    quiet = SessionFlags(turn_running=False, jobs_running=0, project_id=project)
+    return [
+        SessionSummary(
+            session_id=row.session_id,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            title=row.title,
+            turn_running=flags.get(row.session_id, quiet).turn_running,
+            jobs_running=flags.get(row.session_id, quiet).jobs_running,
+            project_id=project,
+            owned=row.owner == principal.oid,
+        )
+        for row in rows
+    ]
+
+
+async def patch_session(
+    request: Request,
+    session_id: str,
+    body: SessionPatchIn,
+    principal: CurrentUser,
+    live: CurrentSession,
+) -> SessionSummary:
+    """Rename a conversation (its owner) and/or file it in one of the caller's own projects.
+
+    `title` is shared by everyone in the conversation, so a member who sends it gets 403 and
+    nothing is applied, even if `project_id` came with it. `project_id` is the caller's own filing:
+    their project or `null`, and a project that is not theirs is a 404. Renaming needs the durable
+    store (501 without it); filing works on either. The filing is written first and is the only
+    write that can be refused, so a refused request has renamed nothing.
+    """
+    sent = body.model_fields_set
+    owners = state(request).session_owners
+    if "title" in sent:
+        require_owner(live, principal, session_id, "rename it")
+        if not isinstance(owners, SessionOwnerStore):
+            raise HTTPException(
+                status_code=501,
+                detail="renaming needs a durable session store; this deployment has none",
+            )
+    store = project_store()
+    if "project_id" in sent and not await store.place(principal.oid, session_id, body.project_id):
+        raise HTTPException(status_code=404, detail="no such project")
+    if "title" in sent and body.title is not None and isinstance(owners, SessionOwnerStore):
+        await owners.rename(session_id, body.title)
+    return await _summary_of(owners, store, principal, session_id)
+
+
+async def _summary_of(
+    owners: SessionOwners | None, store: ProjectStore, principal: Principal, session_id: str
+) -> SessionSummary:
+    """The session as the caller now sees it, from the durable row where there is one."""
+    placed = (await store.placements(principal.oid, [session_id])).get(session_id)
+    now = datetime.now(UTC)
+    if isinstance(owners, SessionOwnerStore):
+        found = await owners.summary(session_id)
+        if found is not None:
+            created_at, updated_at, title = found
+            flags = (await ActivityReader().flags(principal.oid, [session_id])).get(session_id)
+            return SessionSummary(
+                session_id=session_id,
+                created_at=created_at,
+                updated_at=updated_at or created_at,
+                title=title,
+                turn_running=flags.turn_running if flags else False,
+                jobs_running=flags.jobs_running if flags else 0,
+                project_id=placed,
+            )
+    return SessionSummary(session_id=session_id, created_at=now, updated_at=now, project_id=placed)
 
 
 async def get_messages(
@@ -353,7 +483,20 @@ def register(app: FastAPI) -> None:
     tests that walk the route table and disable `app.dependency_overrides`.
     """
     app.post("/sessions")(create_session)
-    app.get("/sessions")(list_sessions)
+    app.get(
+        "/sessions",
+        responses={
+            404: {"description": "`project` names no project of the caller's."},
+        },
+    )(list_sessions)
+    app.patch(
+        "/sessions/{session_id}",
+        responses={
+            403: {"description": "`title` sent by a member: only the owner renames."},
+            404: {"description": "No such conversation, or `project_id` is not the caller's."},
+            501: {"description": "`title` needs the durable session store; none is configured."},
+        },
+    )(patch_session)
     app.get("/sessions/{session_id}/messages")(get_messages)
     app.delete(
         "/sessions/{session_id}", status_code=204, dependencies=[Depends(resolve_owned_session)]

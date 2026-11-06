@@ -107,7 +107,8 @@ def test_the_session_list_pages_past_its_ceiling_and_stays_a_bare_array(
     """A client can reach every conversation it owns, and an old client sees no change at all.
 
     The cursor travels in a response header because the body is a bare JSON array the UI parses as
-    one; asserted as a list of objects carrying exactly the four original fields.
+    one; asserted as a list of objects carrying the four original fields plus the four additive ones
+    (`turn_running`, `jobs_running`, `project_id`, `owned`).
     """
     asyncio.run(migrated_db_or_skip())
     sessions = [f"sess-api-page-{index}" for index in range(5)]
@@ -119,9 +120,18 @@ def test_the_session_list_pages_past_its_ceiling_and_stays_a_bare_array(
     first = client.get("/sessions")
     body = first.json()
     assert isinstance(body, list) and len(body) == 2, f"the response shape changed: {body}"
-    assert set(body[0]) == {"session_id", "created_at", "updated_at", "title"}, (
-        f"a client parsing this array sees new fields: {sorted(body[0])}"
-    )
+    assert set(body[0]) == {
+        "session_id",
+        "created_at",
+        "updated_at",
+        "title",
+        "turn_running",
+        "jobs_running",
+        "project_id",
+        "owned",
+    }, f"the row's fields changed: {sorted(body[0])}"
+    assert body[0]["turn_running"] is False and body[0]["jobs_running"] == 0
+    assert body[0]["project_id"] is None
 
     seen = [row["session_id"] for row in body]
     cursor = first.headers.get("X-Next-Cursor")

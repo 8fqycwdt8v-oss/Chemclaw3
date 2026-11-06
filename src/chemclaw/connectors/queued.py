@@ -31,6 +31,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.service import RPCError, RPCStatusCode
 
 from chemclaw.agent.authz import require_actor
+from chemclaw.agent.job_launches import register_launch
 from chemclaw.connectors.manifest import QueuedDispatch
 from chemclaw.connectors.queued_call import QueuedToolCall
 from chemclaw.connectors.queued_workflow import RESULT_KEY, QueuedToolWorkflow
@@ -147,6 +148,7 @@ async def dispatch_queued(
     except TimeoutError:
         if await _detach(handle, session_id):
             record_job_started(handle.id, tool)
+            await register_launch(handle, tool)
             return _text(
                 f"{tool} is waiting for a free slot on {connector!r} and did not finish within "
                 f"{inline_wait:.0f} s. It keeps running as durable job {handle.id!r}: its result "

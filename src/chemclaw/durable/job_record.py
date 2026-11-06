@@ -16,9 +16,11 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 from temporalio import activity
 
+from chemclaw.agent.job_launches import LaunchState, close_launches
 from chemclaw.core.config import settings
 from chemclaw.core.logging import log_event
 from chemclaw.core.metrics_bridge import record_metric
+from chemclaw.durable.launch_close import own_run_id
 from chemclaw.durable.registry import ActivityClass, durable_activity
 from chemclaw.kg.note import Note
 
@@ -259,6 +261,16 @@ async def search_job_records(
     )
 
 
+def _launch_state(state: str) -> LaunchState:
+    """How a record's `state` reads in the launch registry.
+
+    Anything but a clean finish or a cancel is a failure.
+    """
+    if state == "completed":
+        return "completed"
+    return "cancelled" if state == "cancelled" else "failed"
+
+
 @durable_activity("background", ActivityClass.IO)
 @activity.defn
 async def record_job(record: JobRecord) -> None:
@@ -271,6 +283,11 @@ async def record_job(record: JobRecord) -> None:
     keeps the row single.
     """
     await default_job_record_sink().record(record)
+    # The run is over for every conversation that asked for it; the registry of running jobs ends
+    # with the record. Best effort: a row left open is reconciled against Temporal on the next read.
+    await close_launches(
+        record.job_id, _launch_state(record.state), run_id=own_run_id(record.job_id)
+    )
     # Booked here for the same reason; every run reaches this, failures included, so the `outcome`
     # label gives a success rate.
     record_metric(
