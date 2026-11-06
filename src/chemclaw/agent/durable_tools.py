@@ -30,6 +30,7 @@ from temporalio.types import MethodAsyncNoParam
 
 from chemclaw.agent.authz import authorize_trigger, require_actor
 from chemclaw.agent.framing import frame_untrusted
+from chemclaw.agent.job_launches import LaunchState, RunOutcome, launch_state_of, register_launch
 from chemclaw.agent.tool_framing import defanged_payload
 from chemclaw.connectors.jobs import failed_job_reason
 from chemclaw.connectors.queued_workflow import QueuedToolWorkflow
@@ -97,6 +98,14 @@ _TERMINAL = {
     WorkflowExecutionStatus.CANCELED: "cancelled",
     WorkflowExecutionStatus.TERMINATED: "terminated",
     WorkflowExecutionStatus.TIMED_OUT: "timed_out",
+}
+
+
+# How a job record's `state` reads in the launch registry.
+_RECORDED_STATE: dict[str, LaunchState] = {
+    "completed": "completed",
+    "failed": "failed",
+    "cancelled": "cancelled",
 }
 
 
@@ -178,6 +187,7 @@ async def request_development_report(title: str, sections: list[ReportSection]) 
         # since announcing a start would be false.
         return workflow_id
     record_job_started(handle.id, "report")
+    await register_launch(handle, "report")
     return handle.id
 
 
@@ -253,6 +263,7 @@ async def synthesize_memory(  # noqa: D417 - `runtime` is deliberately not in `A
         return workflow_id
     logger.info("memory synthesis %s started by %s as %s", kind, actor, handle.id)
     record_job_started(handle.id, "memory-synthesis")
+    await register_launch(handle, "memory-synthesis")
     return handle.id
 
 
@@ -381,6 +392,34 @@ async def job_status(job_id: str, *, wait_seconds: float = 0.0) -> DurableJobSta
             job_id=job_id, status=status, summary=await failed_job_reason(handle) or None
         )
     return completed_job_status(job_id, await handle.result())
+
+
+async def run_state(job_id: str, run_id: str = "") -> RunOutcome:
+    """How one run of a durable job stands, from Temporal's description alone.
+
+    The status-only read the launch registry's reconcile asks: it never fetches or decodes the
+    run's result, which for most jobs is not a connector envelope and for all of them can be large.
+    `run_id` names the run a registry row stands for (`""`: the latest). An id Temporal no longer
+    knows is looked up in the job records; `unknown` is answered only when there is no record
+    either. Another tenant's id is left open (`None`), never `unknown`. Any other broker failure
+    raises `SubsystemUnavailableError`.
+    """
+    if not owns_workflow(job_id):
+        return RunOutcome(None, "")
+    client = await connect()
+    handle = client.get_workflow_handle(job_id, run_id=run_id or None)
+    try:
+        description = await handle.describe()
+    except RPCError as exc:
+        if exc.status is not RPCStatusCode.NOT_FOUND:
+            raise SubsystemUnavailableError(
+                f"the durable subsystem did not answer for job {job_id!r} ({exc.status.name})"
+            ) from exc
+        record = await lookup_job_record(job_id)
+        if record is None:
+            return RunOutcome("unknown", "")
+        return RunOutcome(_RECORDED_STATE.get(record.state), "")
+    return RunOutcome(launch_state_of(description.status), description.run_id)
 
 
 async def _still_open(client: Client, job_id: str) -> DurableJobStatus:
@@ -654,4 +693,5 @@ async def rank_competing_hypotheses(question: str, context: str = "") -> str:
         # `job_started` signal, matching `request_development_report` — nothing new began.
         return workflow_id
     record_job_started(handle.id, "hypotheses")
+    await register_launch(handle, "hypotheses")
     return handle.id

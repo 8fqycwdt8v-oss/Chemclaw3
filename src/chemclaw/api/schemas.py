@@ -11,8 +11,13 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
+from chemclaw.agent.projects import (
+    PROJECT_COLOR_PATTERN,
+    PROJECT_ID_MAX_CHARS,
+    PROJECT_NAME_MAX_CHARS,
+)
 from chemclaw.agent.session_store import (
     TurnStatus,
     stored_authorship,
@@ -33,6 +38,10 @@ _TRANSCRIPT_ARG_CHARS = 400
 # How much of the opening message becomes the session's name; generous, so each client truncates to
 # its own width.
 _TITLE_CHARS = 120
+
+#: Longest name a person may give a conversation. Above the derived title's bound, which a client
+#: truncates to its own width, because a person chose these words.
+SESSION_TITLE_MAX_CHARS = 200
 
 
 class MessageIn(BaseModel):
@@ -99,6 +108,16 @@ class SessionSummary(BaseModel):
     updated_at: datetime
     # Null when the session was never named, as distinct from named with an empty string.
     title: str | None = None
+    #: Whether a turn is running on this session right now, whoever sent it.
+    turn_running: bool = False
+    #: How many durable jobs launched from this session are still running.
+    jobs_running: int = 0
+    #: The project the *caller* filed this session in, or `None`. Per person: a shared session's
+    #: owner and members each see their own.
+    project_id: str | None = None
+    #: Whether the caller owns the session. `False` only in `GET /sessions?project=`, which lists
+    #: the shared sessions the caller filed beside their own.
+    owned: bool = True
 
 
 class SessionMemberOut(BaseModel):
@@ -130,6 +149,173 @@ class SharedSessionSummary(BaseModel):
     owner: str | None = None
     title: str | None = None
     added_at: datetime
+    #: As on `SessionSummary`: a turn running now, running jobs launched here, and the caller's own
+    #: filing of the session.
+    turn_running: bool = False
+    jobs_running: int = 0
+    project_id: str | None = None
+
+
+def _clean_name(value: str, *, limit: int, what: str) -> str:
+    """`value` with its whitespace collapsed, refused when empty, unprintable or over `limit`.
+
+    Names are displayed by every client and may be quoted into logs, so control characters are
+    refused rather than stripped, and length is bounded here rather than by the database error.
+    """
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        raise ValueError(f"{what} must not be blank")
+    if not cleaned.isprintable():
+        raise ValueError(f"{what} must not contain control characters")
+    if len(cleaned) > limit:
+        raise ValueError(f"{what} is at most {limit} characters")
+    return cleaned
+
+
+class SessionPatchIn(BaseModel):
+    """`PATCH /sessions/{id}`: rename it (owner only) and/or file it in the caller's own project.
+
+    Only the fields sent are applied. `title` is the conversation's name, shared by everyone in it,
+    so only its owner may change it; `project_id` is the caller's own filing (`null` takes the
+    session out of any project) and is open to a member. A request that sends a field its sender may
+    not change is refused whole, with nothing applied.
+    """
+
+    title: str | None = None
+    project_id: str | None = Field(default=None, max_length=PROJECT_ID_MAX_CHARS)
+
+    @model_validator(mode="after")
+    def _check(self) -> "SessionPatchIn":
+        """A sent title is a real name (`null` is not one); something must be sent."""
+        sent = self.model_fields_set
+        if not sent:
+            raise ValueError("send a title, a project_id, or both")
+        if "title" in sent:
+            if self.title is None:
+                raise ValueError("a conversation's title cannot be cleared; send a new one")
+            self.title = _clean_name(self.title, limit=SESSION_TITLE_MAX_CHARS, what="title")
+        return self
+
+
+class ProjectOut(BaseModel):
+    """One of the caller's projects — `/projects`."""
+
+    id: str
+    name: str
+    color: str
+    position: int
+    created_at: datetime
+    #: When it was archived, or `None`. An archived project is hidden from the default listing; its
+    #: conversations stay filed in it.
+    archived_at: datetime | None = None
+    #: How many conversations the caller has filed in it.
+    session_count: int = 0
+
+
+class ProjectIn(BaseModel):
+    """`POST /projects`."""
+
+    name: str
+    #: `#rrggbb` or a short palette token; empty for none.
+    color: str = ""
+    #: Where it sorts; omitted, it goes last.
+    position: int | None = Field(default=None, ge=0, le=1_000_000)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        """A bounded, printable name."""
+        return _clean_name(value, limit=PROJECT_NAME_MAX_CHARS, what="name")
+
+    @field_validator("color")
+    @classmethod
+    def _color(cls, value: str) -> str:
+        """A hex colour or a short token."""
+        if not PROJECT_COLOR_PATTERN.fullmatch(value):
+            raise ValueError("color is #rrggbb, a short lower-case token, or empty")
+        return value
+
+
+class ProjectPatchIn(BaseModel):
+    """`PATCH /projects/{id}`: only the fields sent change."""
+
+    name: str | None = None
+    color: str | None = None
+    position: int | None = Field(default=None, ge=0, le=1_000_000)
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "ProjectPatchIn":
+        """Each sent field holds a value of its kind; something must be sent."""
+        sent = self.model_fields_set
+        if not sent:
+            raise ValueError("send at least one field")
+        for field in sent:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        if self.name is not None:
+            self.name = _clean_name(self.name, limit=PROJECT_NAME_MAX_CHARS, what="name")
+        if self.color is not None and not PROJECT_COLOR_PATTERN.fullmatch(self.color):
+            raise ValueError("color is #rrggbb, a short lower-case token, or empty")
+        return self
+
+
+class ActivityQueuedOut(BaseModel):
+    """One of the caller's messages waiting for a running turn to end."""
+
+    ticket: int
+    enqueued_at: datetime
+    #: How many messages are ahead of it (0 = next).
+    position: int
+
+
+class ActivityJobOut(BaseModel):
+    """A durable job a conversation launched."""
+
+    job_id: str
+    #: What kind of job it is, as the launch announced it (`job_started.kind`).
+    kind: str
+    plan_step: str = ""
+    started_at: datetime
+    #: `None` while running.
+    ended_at: datetime | None = None
+    #: `running`, or how it ended: `completed`, `failed`, `cancelled`, `unknown` (the run left
+    #: Temporal's history without a record).
+    state: str
+
+
+class SessionActivityOut(BaseModel):
+    """One conversation with something live or recent — an element of `GET /activity`."""
+
+    session_id: str
+    title: str | None = None
+    #: Whether the caller owns it (`false`: they were let in).
+    owned: bool
+    #: Last stored message, or `None` for a session that has none.
+    updated_at: datetime | None = None
+    #: A turn is running on the session now, whoever sent it.
+    turn_running: bool
+    #: The caller's own messages waiting for it, first in line first. Others' are not listed.
+    queued: list[ActivityQueuedOut]
+    #: Jobs launched from this session that are still running.
+    jobs_running: list[ActivityJobOut]
+    #: Jobs launched from it that ended at or after `since`, newest first.
+    jobs_finished: list[ActivityJobOut]
+    #: Open questions in this session that the caller may answer.
+    awaiting: int
+
+
+class ActivityOut(BaseModel):
+    """`GET /activity`: the caller's conversations that are doing something, in one answer."""
+
+    #: The lower bound of `jobs_finished`, as clamped by the server.
+    since: datetime
+    generated_at: datetime
+    #: Whether this deployment keeps the durable record `sessions` is read from. `false`: it has
+    #: no conversation list, so an empty `sessions` means "this deployment cannot tell", not
+    #: "nothing is running".
+    durable: bool
+    sessions: list[SessionActivityOut]
 
 
 class QueuedMessageOut(BaseModel):

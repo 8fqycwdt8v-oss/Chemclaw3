@@ -16,6 +16,7 @@ from temporalio import activity, workflow
 with workflow.unsafe.imports_passed_through():
     from chemclaw.core.config import settings
     from chemclaw.core.errors import ChemclawError
+    from chemclaw.durable.launch_close import close_launches_on_end
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
     from chemclaw.ingest.eln.adapter import entry_window, fetch_was_truncated
     from chemclaw.ingest.eln.compound import compound_dependencies
@@ -314,6 +315,14 @@ async def _synthesize(build_activity: Any, id_prefix: str) -> list[str]:
     )
 
 
+async def _synthesize_and_close(build_activity: Any, id_prefix: str) -> list[str]:
+    """`_synthesize`, then end the launches that asked for the run, however it ended.
+
+    These jobs write no job record and push nothing to a session, so nothing else closes them.
+    """
+    return await close_launches_on_end(_synthesize(build_activity, id_prefix), on_success=True)
+
+
 @durable_workflow("background")
 # Declared: `synthesize_memory` starts this for a chemist with no execution timeout and returns an
 # id to poll, so a parked run would report `running` forever. Failing loses nothing: the scan is
@@ -325,7 +334,7 @@ class CampaignSynthesisWorkflow:
     @workflow.run
     async def run(self) -> list[str]:
         """Detect chains, then fan each campaign note out to its own note-write child."""
-        return await _synthesize(build_campaign_notes_activity, "campaign")
+        return await _synthesize_and_close(build_campaign_notes_activity, "campaign")
 
 
 @durable_workflow("background")
@@ -339,7 +348,7 @@ class PlaybookDistillationWorkflow:
     @workflow.run
     async def run(self) -> list[str]:
         """Distil candidates, then fan each playbook note out to its own note-write child."""
-        return await _synthesize(build_playbook_notes_activity, "playbook")
+        return await _synthesize_and_close(build_playbook_notes_activity, "playbook")
 
 
 @durable_workflow("background")
@@ -353,4 +362,4 @@ class OptimizationCampaignWorkflow:
     @workflow.run
     async def run(self) -> list[str]:
         """Group runs, then fan each optimization-campaign note out to its own note-write child."""
-        return await _synthesize(build_optimization_notes_activity, "optimization")
+        return await _synthesize_and_close(build_optimization_notes_activity, "optimization")

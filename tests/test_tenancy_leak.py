@@ -11,6 +11,7 @@ own identifiers. Afterwards no GLOBEX response may contain the marker, ACME's ro
 what they were, and the destructive probes are repeated by ACME to show their targets were real.
 """
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,17 +23,25 @@ from langgraph.store.memory import InMemoryStore
 from temporalio.service import RPCError, RPCStatusCode
 
 from chemclaw.agent import subscriptions
+from chemclaw.agent.activity import ActivityReader
 from chemclaw.agent.behaviour_proposals import PostgresProposalStore, Proposal, content_hash
+from chemclaw.agent.job_launches import PostgresJobLaunchStore
+from chemclaw.agent.projects import PostgresProjectStore
 from chemclaw.agent.session_events import record_session_event
 from chemclaw.agent.session_store import PostgresHistoryProvider, SessionOwnerStore
 from chemclaw.api.app import create_app
+from chemclaw.api.routes.activity import user_event_frames
 from chemclaw.api.tool_results import store_tool_result
+from chemclaw.core import db
+from chemclaw.core.config import settings
+from chemclaw.core.turn_signals import ExhibitSignal
 from chemclaw.durable import pending_store
 from chemclaw.durable.check_in import CHECK_IN_KIND
 from chemclaw.durable.digest import DIGEST_KIND, digest_channel
 from chemclaw.durable.job_record import JobRecord
 from chemclaw.durable.job_record_store import PostgresJobRecordSink
 from chemclaw.durable.template_job import template_fingerprint
+from chemclaw.exhibits.models import PUSH_KIND as EXHIBIT_PUSH_KIND
 from chemclaw.protocols.checks import run_checks
 from chemclaw.protocols.store import PostgresDesignStore
 from chemclaw.science.calc.postgres_artifacts import PostgresArtifactStore
@@ -61,6 +70,12 @@ _NEUTRAL: dict[Route, str] = {
     ("GET", "/metrics"): "process counters; the exposition carries no tenant or user content",
     ("GET", "/openapi.json"): "the contract document: the same for everyone",
     ("GET", "/profiles"): "the registered agent profiles: deployment configuration, not data",
+    ("GET", "/events"): (
+        "an endless stream over the caller's own conversations, which names no resource a "
+        "foreign tenant could reach and cannot be read to its end here; its statements are "
+        "`GET /activity`'s (probed below), and the stream tests below read the stream itself as "
+        "each tenant"
+    ),
     ("GET", "/notes/{note_id}"): (
         "the knowledge graph is one repository for the deployment (`kg_store=git`); the start-up "
         "guard refuses a second tenant until it is held in Postgres, where `kg_notes` is scoped"
@@ -89,6 +104,8 @@ class Ids:
     org_hash: str = "h"
     calc_ref: str = "acme-key#geometry.xyz"
     watch: str = "0"
+    project: str = "P-ACME"
+    launch: str = "acme~launch"
 
 
 @dataclass(frozen=True)
@@ -453,6 +470,37 @@ def _probes(ids: Ids) -> list[Probe]:
             foreign_excludes=MARKER,
         ),
         Probe(("DELETE", "/watches/{watch_id}"), f"/watches/{ids.watch}", 204, last=True),
+        # --- what the conversations are doing, and the person's folders ----------------------
+        Probe(
+            ("GET", "/activity"),
+            "/activity",
+            200,
+            (200,),
+            own_contains=ids.launch,
+            foreign_excludes=ids.launch,
+        ),
+        Probe(
+            ("GET", "/projects"),
+            "/projects",
+            200,
+            (200,),
+            own_contains=ids.project,
+            foreign_excludes=ids.project,
+        ),
+        Probe(("POST", "/projects"), "/projects", 201, (201,), kwargs={"json": {"name": "mine"}}),
+        Probe(
+            ("PATCH", "/projects/{project_id}"),
+            f"/projects/{ids.project}",
+            200,
+            kwargs={"json": {"name": "renamed"}},
+        ),
+        Probe(
+            ("PATCH", "/sessions/{session_id}"),
+            f"/sessions/{s}",
+            200,
+            kwargs={"json": {"project_id": ids.project}},
+        ),
+        Probe(("DELETE", "/projects/{project_id}"), f"/projects/{ids.project}", 204, last=True),
     ]
 
 
@@ -628,6 +676,10 @@ async def _seed(world: World, monkeypatch: pytest.MonkeyPatch, skills: InMemoryS
         await subscriptions.add(PERSON, f"{MARKER} watch", None)
         (watch,) = await subscriptions.for_owner(PERSON)
         ids.watch = str(watch.id)
+        project = await PostgresProjectStore().create(PERSON, "Suzuki", "", None)
+        ids.project = project.id
+        ids.launch = f"acme~launch-{ids.session}"
+        await PostgresJobLaunchStore().register(ids.launch, ids.session, PERSON, "calc", "")
     return ids
 
 
@@ -730,3 +782,164 @@ async def test_the_probes_notice_a_leak_when_the_policies_do_not_bind(
     leaks = [failure for failure in failures if failure.startswith(("leak:", "GLOBEX", "ACME"))]
     assert leaks, "the probes found nothing wrong with an application that sees every tenant"
     assert any("GLOBEX was shown ACME's data" in leak for leak in leaks), leaks
+
+
+async def _stream_text(world: World, tenant: str) -> str:
+    """Everything `GET /events` would send `PERSON` while acting in `tenant`, from the beginning."""
+    async with world.acting(tenant):
+        frames = [
+            frame
+            async for frame in user_event_frames(
+                PERSON, [], (0, 0), reader=ActivityReader(), poll_seconds=0, max_polls=2
+            )
+        ]
+    return "\n".join(f"{frame['event']} {frame['data']}" for frame in frames)
+
+
+async def _seed_stream(world: World) -> None:
+    """One conversation per tenant: a running job, a finished one, a question, an artefact."""
+    owners, history, launches = (
+        SessionOwnerStore(),
+        PostgresHistoryProvider(),
+        PostgresJobLaunchStore(),
+    )
+    for tenant, label in ((ACME, MARKER), (GLOBEX, "globex")):
+        session = f"s-stream-{tenant}"
+        async with world.acting(tenant):
+            await owners.record(session, PERSON)
+            await history.save_messages(session, [HumanMessage("hello")])
+            await launches.register(f"{tenant}~{label}-running", session, PERSON, "calc", "")
+            await launches.register(f"{tenant}~{label}-done", session, PERSON, "calc", "")
+            await launches.close(f"{tenant}~{label}-done", "completed")
+            async with db.connection(settings.postgres_dsn) as conn:
+                await conn.execute(
+                    "INSERT INTO pending_requests (request_id, kind, subject, asked_of, "
+                    "requested_by, session_id, due_at) "
+                    "VALUES (%s, 'measurement', %s, '', 'someone', %s, now() + interval '1 day')",
+                    (f"{tenant}~{label}-q", f"{label} question", session),
+                )
+                await conn.commit()
+            await record_session_event(
+                session, "awaiting-answer", {"request_id": f"{tenant}~{label}-q", "subject": label}
+            )
+            announced = ExhibitSignal(
+                exhibit_id=f"{tenant}-{label}-exhibit",
+                revision=1,
+                kind="table",
+                title=f"{label} table",
+                op="created",
+                author_kind="human",
+                author=PERSON,
+            )
+            await record_session_event(session, EXHIBIT_PUSH_KIND, announced.model_dump())
+
+
+async def test_the_event_stream_of_one_tenant_carries_nothing_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person in two tenants gets each tenant's stream apart, every kind of frame included."""
+    async with two_tenant_world(monkeypatch) as world:
+        await _seed_stream(world)
+        acme = await _stream_text(world, ACME)
+        globex = await _stream_text(world, GLOBEX)
+    for frame in ("job_started", "job_completed", "awaiting_answer", "exhibit"):
+        assert f"{frame} " in acme and f"{frame} " in globex, f"{frame} missing: nothing was probed"
+    assert MARKER in acme and "globex" in globex
+    assert MARKER not in globex and "s-stream-" + ACME not in globex, (
+        "GLOBEX's stream carried ACME's data"
+    )
+    assert "s-stream-" + GLOBEX not in acme, "ACME's stream carried GLOBEX's data"
+
+
+async def test_the_stream_probe_notices_a_leak_when_the_policies_do_not_bind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: as the superuser the policies do not bind, the same read shows both tenants."""
+    async with two_tenant_world(monkeypatch, as_superuser=True) as world:
+        await _seed_stream(world)
+        globex = await _stream_text(world, GLOBEX)
+    assert MARKER in globex, "the stream probe cannot tell a leak from a bound connection"
+
+
+async def test_a_second_person_in_the_same_tenant_reaches_none_of_a_persons_projects_or_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two people in one tenant: the rows are the policies' to separate, the owner column the SQL's.
+
+    `OTHER` names Alice's (`PERSON`) project, her conversation and her activity under ACME's own
+    tenant. Nothing of hers is returned and not a row of hers changes.
+    """
+    from chemclaw.agent.projects import PostgresProjectStore
+
+    async with two_tenant_world(monkeypatch) as world:
+        await _seed_stream(world)
+        session = f"s-stream-{ACME}"
+        async with world.acting(ACME):
+            project = (
+                await PostgresProjectStore().create(PERSON, f"{MARKER} project", "", None)
+            ).id
+        before = await world.snapshot(ACME)
+
+        answers = {
+            "patch": world.call(
+                ACME, "PATCH", f"/projects/{project}", oid=OTHER, json={"name": "taken"}
+            ),
+            "delete": world.call(ACME, "DELETE", f"/projects/{project}", oid=OTHER),
+            "file": world.call(
+                ACME, "PATCH", f"/sessions/{session}", oid=OTHER, json={"project_id": project}
+            ),
+            "list": world.call(ACME, "GET", "/sessions", oid=OTHER, params={"project": project}),
+            "projects": world.call(ACME, "GET", "/projects", oid=OTHER),
+            "activity": world.call(ACME, "GET", "/activity", oid=OTHER),
+            "sessions": world.call(ACME, "GET", "/sessions", oid=OTHER),
+        }
+        async with world.acting(ACME):
+            frames = [
+                f
+                async for f in user_event_frames(
+                    OTHER, [], (0, 0), reader=ActivityReader(), poll_seconds=0, max_polls=2
+                )
+            ]
+        after = await world.snapshot(ACME)
+
+    assert [answers[name].status_code for name in ("patch", "delete", "file", "list")] == [404] * 4
+    for name in ("projects", "activity", "sessions"):
+        assert answers[name].status_code == 200, name
+        assert MARKER not in answers[name].text and session not in answers[name].text, name
+    streamed = " ".join(f["data"] for f in frames)
+    assert MARKER not in streamed and session not in streamed, "OTHER's stream carried PERSON's"
+    assert before == after, "a request from a second person changed the first person's rows"
+
+
+async def test_one_tenants_stream_position_does_not_move_with_anothers_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tail and `stream_ready` are the tenant's own newest rows, never another tenant's.
+
+    The counters are global sequences, so the gap between two of a tenant's own ids still tells it
+    that something was written elsewhere (an accepted, very weak signal, in the ADR); what must not
+    happen is the newest value itself being another tenant's.
+    """
+    async with two_tenant_world(monkeypatch) as world:
+        await _seed_stream(world)
+        async with world.acting(GLOBEX):
+            before = await ActivityReader().tail()
+        async with world.acting(ACME):
+            for n in range(5):
+                await record_session_event(
+                    f"s-stream-{ACME}", "awaiting-answer", {"request_id": f"{ACME}~more-{n}"}
+                )
+            await PostgresJobLaunchStore().register(
+                f"{ACME}~{MARKER}-later", f"s-stream-{ACME}", PERSON, "calc", ""
+            )
+        async with world.acting(GLOBEX):
+            after = await ActivityReader().tail()
+            frames = [
+                frame
+                async for frame in user_event_frames(
+                    PERSON, [], None, reader=ActivityReader(), poll_seconds=0, max_polls=1
+                )
+            ]
+            ready = frames[0]
+    assert after == before, "ACME's newer rows moved GLOBEX's stream position"
+    assert json.loads(ready["data"])["cursor"] == f"{before[0]}-{before[1]}"

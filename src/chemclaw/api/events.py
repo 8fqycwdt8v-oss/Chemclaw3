@@ -160,6 +160,10 @@ class JobStartedEvent(BaseModel):
     # The plan step the launch served (the todo's content), so a surface can badge it. Empty when
     # not launched from a plan step.
     plan_step: str = ""
+    #: The conversation this frame belongs to, filled on the push-back streams (`GET
+    #: /sessions/{id}/events`, `GET /events`) where one connection can carry several conversations;
+    #: `""` on a turn's own stream, which is already one conversation's.
+    session_id: str = ""
 
 
 class ToolQueuedEvent(BaseModel):
@@ -186,6 +190,10 @@ class JobCompletedEvent(BaseModel):
     type: Literal["job_completed"] = "job_completed"
     job_id: str
     summary: dict[str, object] = {}
+    #: The conversation this frame belongs to, filled on the push-back streams (`GET
+    #: /sessions/{id}/events`, `GET /events`) where one connection can carry several conversations;
+    #: `""` on a turn's own stream, which is already one conversation's.
+    session_id: str = ""
 
 
 class JobFailedEvent(BaseModel):
@@ -201,6 +209,15 @@ class JobFailedEvent(BaseModel):
     type: Literal["job_failed"] = "job_failed"
     job_id: str
     reason: str = ""
+    #: How the job ended, so a surface does not call the chemist's own cancel a failed calculation:
+    #: `failed`, `cancelled` (it was stopped), or `unknown` (Temporal reports it over but nothing
+    #: says how). Set from the launch registry on `GET /events`; the per-conversation push-back
+    #: stream cannot tell the three apart and always sends `failed`.
+    outcome: Literal["failed", "cancelled", "unknown"] = "failed"
+    #: The conversation this frame belongs to, filled on the push-back streams (`GET
+    #: /sessions/{id}/events`, `GET /events`) where one connection can carry several conversations;
+    #: `""` on a turn's own stream, which is already one conversation's.
+    session_id: str = ""
 
 
 class QuestionEvent(BaseModel):
@@ -301,6 +318,22 @@ class AwaitingAnswerEvent(BaseModel):
     due_at: str = ""
     #: How many times the workflow has re-notified. `0` is the first ask.
     reminders: int = 0
+    #: The conversation the question was asked in, so a surface that listens to every conversation
+    #: at once (`GET /events`) can say which one needs the person. `""` where the push did not name
+    #: one.
+    session_id: str = ""
+
+
+class StreamReadyEvent(BaseModel):
+    """The user stream (`GET /events`) is open; `cursor` is where it is reading from.
+
+    Sent once, first, with the SSE `id:` set to the same cursor, so a client that reconnects before
+    any other frame arrived resumes from the position this connection started at rather than from
+    "now" and losing what happened in between. Carries no news; a surface ignores it.
+    """
+
+    type: Literal["stream_ready"] = "stream_ready"
+    cursor: str
 
 
 class CapabilityDegradedEvent(BaseModel):
@@ -579,6 +612,10 @@ class ErrorEvent(BaseModel):
     # Whether asking again, unchanged, could plausibly succeed.
     retryable: bool = False
     correlation_id: str = ""
+    #: Whose budget ran out, on `budget_exhausted` only: `session` is this conversation's own cap
+    #: (a new conversation helps), `account` the person's rolling window (nothing in this account
+    #: helps until it resets). `None` on every other code.
+    scope: Literal["session", "account"] | None = None
 
 
 class EvidenceSourceEvent(BaseModel):
@@ -676,6 +713,10 @@ class ExhibitEvent(BaseModel):
     # surface settles its draft. `""` for a person's write, a report's artefact and every `/events`
     # push.
     call_id: str = ""
+    #: The conversation this frame belongs to, filled on the push-back streams (`GET
+    #: /sessions/{id}/events`, `GET /events`) where one connection can carry several conversations;
+    #: `""` on a turn's own stream, which is already one conversation's.
+    session_id: str = ""
 
 
 class ExhibitDraftEvent(BaseModel):
@@ -720,6 +761,7 @@ Event = (
     | JobCompletedEvent
     | JobFailedEvent
     | AwaitingAnswerEvent
+    | StreamReadyEvent
     | CapabilityDegradedEvent
     | NoteRecordedEvent
     | ApprovalRequestEvent
@@ -735,13 +777,17 @@ Event = (
 )
 
 
-def sse_frame(event: Event) -> dict[str, str]:
+def sse_frame(event: Event, *, event_id: str | None = None) -> dict[str, str]:
     """One turn event as the `dict` sse-starlette writes as a single SSE frame.
 
     `event:` from the discriminant, `data:` from `model_dump_json()` — the frame shape every surface
-    parses, defined once for every route that streams.
+    parses, defined once for every route that streams. `event_id` becomes the frame's SSE `id:`, the
+    cursor a resumable stream (`GET /events`) is re-opened from; absent, the frame has none.
     """
-    return {"event": event.type, "data": event.model_dump_json()}
+    frame = {"event": event.type, "data": event.model_dump_json()}
+    if event_id is not None:
+        frame["id"] = event_id
+    return frame
 
 
 #: The union with its discriminator declared, for validating a frame and for the published schema.

@@ -260,6 +260,13 @@ BEGIN
     -- persisted or the work is abandoned (DELETE).
     EXECUTE format('GRANT INSERT, UPDATE, DELETE ON calculation_claims TO %I', app_role);
 
+    -- The running-job registry and a person's project folders (`137_job_launches.sql`,
+    -- `138_projects.sql`). A launch is inserted, reopened and closed in place; DELETE is the erasure
+    -- of a leaver's launches (`agent/leaver.py`). Projects and placements are created, renamed,
+    -- moved and removed by their owner through `/projects` and `PATCH /sessions/{id}`.
+    EXECUTE format('GRANT INSERT, UPDATE, DELETE ON job_launches TO %I', app_role);
+    EXECUTE format('GRANT INSERT, UPDATE, DELETE ON projects, session_placement TO %I', app_role);
+
     -- `budget_usage` holds all three for three distinct writes, and none of them is a retention
     -- sweep. INSERT and UPDATE are the two arms of one upsert (`api/budget_store.py::_BOOK`): a
     -- principal's first turn in a window inserts the row, every later one updates it in place,

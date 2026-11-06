@@ -25,7 +25,7 @@ from chemclaw.api import app as front_door
 from chemclaw.api.app import create_app
 from chemclaw.api.auth import Principal, require_principal
 from chemclaw.api.routes import exhibits as routes
-from chemclaw.api.routes.streams import _exhibit_event
+from chemclaw.api.routes.streams import exhibit_event
 from chemclaw.api.tool_results import content_address, store_tool_result
 from chemclaw.core.config import settings
 from chemclaw.core.db import connect
@@ -295,7 +295,7 @@ async def test_a_persons_write_is_pushed_to_the_sessions_other_tabs(
     )
     await routes._announce(view, "created")
     (pushed,) = await claim_unconsumed(session, kinds=(PUSH_KIND,))
-    event = _exhibit_event(pushed.payload)
+    event = exhibit_event(pushed.payload)
     assert event is not None
     assert (event.type, event.exhibit_id, event.op, event.author_kind, event.author) == (
         "exhibit",
@@ -305,7 +305,7 @@ async def test_a_persons_write_is_pushed_to_the_sessions_other_tabs(
         _BEN.oid,
     )
     assert event.call_id == "", "a person's write was made by no tool call"
-    assert _exhibit_event({"exhibit_id": "x"}) is None
+    assert exhibit_event({"exhibit_id": "x"}) is None
 
 
 class _Recorder(ScriptedTurn):

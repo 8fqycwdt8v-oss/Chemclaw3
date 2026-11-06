@@ -149,6 +149,9 @@ def test_the_reachability_guard_names_every_session_scoped_erasure_table() -> No
         "session_turn_queue",
         # And so does a request to the session's running turn (`121_session_turn_remotes.sql`).
         "session_turn_remotes",
+        # And a conversation's running-job rows and everybody's filing of it (`137`, `138`).
+        "job_launches",
+        "session_placement",
     }
     assert set(_SESSION_SCOPED_ROWS) == expected, (
         "the reachability guard and the erasure sweep disagree about which tables hold one "

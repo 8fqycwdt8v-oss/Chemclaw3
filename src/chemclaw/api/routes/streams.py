@@ -27,7 +27,8 @@ from chemclaw.api.events import (
     JobFailedEvent,
     sse_frame,
 )
-from chemclaw.api.state import _take_event_stream_slot, state
+from chemclaw.api.state import state, take_event_stream_slot
+from chemclaw.core.bounded import BoundedLru
 from chemclaw.core.config import settings
 from chemclaw.core.identity_context import get_current_correlation_id
 from chemclaw.core.metrics import METRICS
@@ -47,43 +48,74 @@ logger = logging.getLogger(__name__)
 _POLL_SPREAD = 0.25
 
 
-def _spread_poll_interval() -> float:
+#: Most questions one stream connection remembers the reported state of. A stream lives as long as
+#: its tab and a busy workspace opens and settles questions all day, so the memory is a bounded
+#: LRU: forgetting a question costs one repeated frame (these streams are at-least-once), not
+#: memory.
+AWAITING_REPORTED_MAX = 1024
+
+
+def new_awaiting_memory() -> BoundedLru[str, str]:
+    """An empty per-connection memory of the newest `awaiting_answer` state sent per request."""
+    return BoundedLru(AWAITING_REPORTED_MAX)
+
+
+def first_report_of(memory: BoundedLru[str, str], request_id: str, state_now: str) -> bool:
+    """Whether a question's `state_now` is news on this connection, remembering it if so.
+
+    A repeat of the state last sent is not; a state change always is. A frame without a request id
+    cannot be remembered and is always sent.
+    """
+    if not request_id:
+        return True
+    if memory.get(request_id) == state_now:
+        return False
+    memory.put(request_id, state_now)
+    return True
+
+
+def spread_poll_interval() -> float:
     """This stream's own poll interval: the configured one, off-phase from every other stream."""
     interval = settings.session_event_poll_seconds
     return interval * random.uniform(1.0 - _POLL_SPREAD, 1.0 + _POLL_SPREAD)
 
 
-def _newest_per_state(batch: list[SessionEvent]) -> list[SessionEvent]:
+def newest_per_state(batch: list[SessionEvent]) -> list[SessionEvent]:
     """One claim's `awaiting-answer` rows reduced to the newest frame of each request-and-state.
 
     Unconsumed rows are never pruned, so one claim can carry many frames for a question (an open,
     its reminders, an expiry); a surface needs each request's current state. The reduction needs the
-    batch, so it runs as `stream_new_events`' `collapse`. The surviving row is the last occurrence
-    (consistent `payload` and `event_id`), emitted at the first occurrence's position (so different
-    requests keep their order). Rows of other kinds pass through untouched.
+    batch, so it runs as `stream_new_events`' `collapse`. The surviving row of a state is its last
+    occurrence (consistent `payload` and `event_id`). A request's survivors are emitted together at
+    its first occurrence's position (so different requests keep their order) and in the order they
+    last occurred, so the request's true latest state is the one emitted last: a batch of
+    waiting, expired, waiting ends on waiting. Rows of other kinds pass through untouched.
     """
-    newest: dict[tuple[str, str], SessionEvent] = {}
-    for event in batch:
+    newest: dict[tuple[str, str], tuple[int, SessionEvent]] = {}
+    for index, event in enumerate(batch):
         if event.kind == AWAITING_KIND:
-            newest[_awaiting_key(event)] = event
-    seen: set[tuple[str, str]] = set()
+            newest[awaiting_key(event)] = (index, event)
+    survivors: dict[str, list[tuple[int, SessionEvent]]] = {}
+    for (request_id, _), found in newest.items():
+        survivors.setdefault(request_id, []).append(found)
+    emitted: set[str] = set()
     kept: list[SessionEvent] = []
     for event in batch:
         if event.kind != AWAITING_KIND:
             kept.append(event)
             continue
-        key = _awaiting_key(event)
-        if key in seen:
+        request_id = awaiting_key(event)[0]
+        if request_id in emitted:
             continue
-        seen.add(key)
-        kept.append(newest[key])
+        emitted.add(request_id)
+        kept.extend(row for _, row in sorted(survivors[request_id], key=lambda found: found[0]))
     return kept
 
 
-def _awaiting_key(event: SessionEvent) -> tuple[str, str]:
+def awaiting_key(event: SessionEvent) -> tuple[str, str]:
     """What makes two `awaiting-answer` rows the same fact: one request, one state.
 
-    A missing `state` reads as `waiting`, matching `_awaiting_event`, so the expiry push's sparser
+    A missing `state` reads as `waiting`, matching `awaiting_event`, so the expiry push's sparser
     payload does not become a key of its own.
     """
     return (
@@ -92,7 +124,7 @@ def _awaiting_key(event: SessionEvent) -> tuple[str, str]:
     )
 
 
-class _SlotBoundEventStream(EventSourceResponse):
+class SlotBoundEventStream(EventSourceResponse):
     """An SSE response that holds its admission slot for exactly as long as it is being served.
 
     Released in `__call__`'s `finally`, which runs however the stream ends, including a cancel
@@ -154,7 +186,7 @@ async def session_events(
     correlation_id = get_current_correlation_id() or ""
     # Shared with the turn-watch route: a followed turn is held open just as long, so it counts
     # against the same caps.
-    release_slot = _take_event_stream_slot(state(request).event_streams, principal.oid)
+    release_slot = take_event_stream_slot(state(request).event_streams, principal.oid)
     if release_slot is None:
         METRICS.increment("chemclaw_event_streams_rejected_total")
         # `Retry-After` is required: the UI reads a 429 without it as an exhausted budget and locks
@@ -168,37 +200,33 @@ async def session_events(
     async def _events() -> AsyncIterator[dict[str, str]]:
         # The newest `awaiting_answer` state already sent to this client, per request; per
         # connection, so a reconnect re-reports.
-        awaiting_reported: dict[str, str] = {}
-        # No `finally` here: `_SlotBoundEventStream` owns the slot. Called through the module so the
+        awaiting_reported = new_awaiting_memory()
+        # No `finally` here: `SlotBoundEventStream` owns the slot. Called through the module so the
         # suite's patch seam (`chemclaw.agent.session_events.stream_new_events`) reaches it.
         try:
             async for pushed in front_door.stream_new_events(
                 session_id,
                 kinds=("job_completed", "job_failed", AWAITING_KIND, EXHIBIT_PUSH_KIND),
-                # Collapse one claim's redundant `awaiting-answer` rows; see `_newest_per_state`.
-                collapse=_newest_per_state,
+                # Collapse one claim's redundant `awaiting-answer` rows; see `newest_per_state`.
+                collapse=newest_per_state,
                 # This stream's own interval, so idle tabs do not poll as one wavefront (see
                 # `_POLL_SPREAD`).
-                poll_seconds=_spread_poll_interval(),
+                poll_seconds=spread_poll_interval(),
             ):
                 # A question the agent is waiting on is news on this channel too. The collapse above
                 # handles one batch; this per-connection suppression stops a later poll re-reporting
                 # an unchanged state. A state change (`waiting` → `expired`) is always sent.
                 if pushed.kind == AWAITING_KIND:
-                    frame = _awaiting_event(pushed.payload)
                     request_id = str(pushed.payload.get("request_id", ""))
                     state_now = str(pushed.payload.get("state", "waiting"))
-                    if request_id and awaiting_reported.get(request_id) == state_now:
-                        continue
-                    if request_id:
-                        awaiting_reported[request_id] = state_now
-                    yield frame
+                    if first_report_of(awaiting_reported, request_id, state_now):
+                        yield awaiting_event(pushed.payload, session_id)
                     continue
                 if pushed.kind == EXHIBIT_PUSH_KIND:
                     # A person's artefact write (from `api/routes/exhibits.py`), so the session's
                     # other tabs learn of it. Best effort: the claim is at-most-once across tabs,
                     # and the pane refetches on focus.
-                    exhibit = _exhibit_event(pushed.payload)
+                    exhibit = exhibit_event(pushed.payload, session_id)
                     if exhibit is not None:
                         yield sse_frame(exhibit)
                     continue
@@ -206,9 +234,11 @@ async def session_events(
                 failed = pushed.kind == "job_failed"
                 reason = str(pushed.payload.get("reason", ""))
                 event: JobCompletedEvent | JobFailedEvent = (
-                    JobFailedEvent(job_id=job_id, reason=reason)
+                    JobFailedEvent(job_id=job_id, reason=reason, session_id=session_id)
                     if failed
-                    else JobCompletedEvent(job_id=job_id, summary=pushed.payload)
+                    else JobCompletedEvent(
+                        job_id=job_id, summary=pushed.payload, session_id=session_id
+                    )
                 )
                 yield sse_frame(event)
         except Exception as exc:
@@ -231,7 +261,7 @@ async def session_events(
 
     handed_off = False
     try:
-        response = _SlotBoundEventStream(
+        response = SlotBoundEventStream(
             _events(),
             release=release_slot,
             ping=settings.service_sse_ping_seconds,
@@ -270,14 +300,15 @@ class Digest(BaseModel):
     headlines: dict[str, str] = Field(default_factory=dict)
 
 
-def _exhibit_event(payload: dict[str, Any]) -> ExhibitEvent | None:
+def exhibit_event(payload: dict[str, Any], session_id: str = "") -> ExhibitEvent | None:
     """Read one claimed artefact push into its event, or `None` for a payload that is not one.
 
     Lenient, since the row is already claimed: a raise would destroy the rest of the batch. An
-    invalid payload is logged and dropped.
+    invalid payload is logged and dropped. `session_id` is the conversation the row was addressed
+    to; the payload never names one.
     """
     try:
-        return ExhibitEvent.model_validate(payload)
+        return ExhibitEvent.model_validate({**payload, "session_id": session_id})
     except ValidationError:
         logger.warning("dropping an artefact push that is not an exhibit event: %r", payload)
         return None
@@ -295,7 +326,9 @@ def _whole(raw: object) -> int:
     return max(raw, 0)
 
 
-def _awaiting_event(payload: dict[str, Any]) -> dict[str, str]:
+def awaiting_event(
+    payload: dict[str, Any], session_id: str = "", *, event_id: str | None = None
+) -> dict[str, str]:
     """Read one claimed `awaiting-answer` row into the SSE frame the contract declares.
 
     Lenient because the row is already claimed and will not be re-delivered; the request itself
@@ -310,8 +343,9 @@ def _awaiting_event(payload: dict[str, Any]) -> dict[str, str]:
         asked_of=str(payload.get("asked_of", "")),
         due_at=str(payload.get("due_at", "")),
         reminders=_whole(payload.get("reminders")),
+        session_id=session_id,
     )
-    return sse_frame(event)
+    return sse_frame(event, event_id=event_id)
 
 
 def _digest(payload: dict[str, Any]) -> Digest:

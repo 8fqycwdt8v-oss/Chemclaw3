@@ -24,6 +24,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import chemclaw.agent.job_launches as launches_module
+import chemclaw.agent.projects as projects_module
 import chemclaw.agent.session_members as members_module
 import chemclaw.api.auth as auth
 from chemclaw.agent.plan_approval_store import plan_approval_store
@@ -50,6 +52,13 @@ DEADLINE_SECONDS = 20.0
 
 _AUDIENCE = "api://chemclaw"
 _ISSUER = "https://issuer.test/v2.0"
+
+
+def _forget_session_stores() -> None:
+    """Drop the cached per-process stores that choose their backend from `session_store`."""
+    members_module.session_member_store.cache_clear()
+    projects_module.project_store.cache_clear()
+    launches_module.job_launch_store.cache_clear()
 
 
 def _no_connectors(_profile: str | None = None) -> list[Any]:
@@ -184,7 +193,7 @@ async def two_tenant_world(
         monkeypatch.setattr(settings, "entra_privileged_roles", REVIEWER)
         monkeypatch.setattr(auth, "_signing_key", lambda _token: key.public_key())
         forget_registered_tenants()
-        members_module.session_member_store.cache_clear()
+        _forget_session_stores()
         plan_approval_store.cache_clear()
         app = create_app(connector_factory=_no_connectors)
         if customise is not None:
@@ -192,6 +201,6 @@ async def two_tenant_world(
         try:
             yield World(database=database, app=app, key=key)
         finally:
-            members_module.session_member_store.cache_clear()
+            _forget_session_stores()
             plan_approval_store.cache_clear()
             forget_registered_tenants()

@@ -38,6 +38,10 @@ _EXPECTED_SUBSYSTEMS = {
     # Each falls back to the lease or to polling, so the calculation still completes and the
     # counter is the only trace.
     "calc_claim",
+    # `agent/job_launches.py`: a launch that could not be registered or closed. The job still runs
+    # and the read-time reconcile closes the row, so the counter is the only trace.
+    "job_launch_register",
+    "job_launch_close",
     # `core/notify.py`: a `LISTEN` connection that dropped (the calc claims' and the turn relay's).
     # Its waiters re-read on their fallback poll, so nothing is lost but latency.
     "pg_listen",

@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from types import ModuleType
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from chemclaw.core import bookkeeping
 from chemclaw.core.bounded import BoundedLru
@@ -81,12 +81,29 @@ class SpendPolicy:
         return self.turns_per_user if unit == "turns" else self.tokens_per_user
 
 
+def _wire_scope(scope: str) -> Literal["session", "account"]:
+    """The scope a refusal reports: the user cap is the person's account, the rest a session's."""
+    return "account" if scope == "user" else "session"
+
+
 class BudgetExceeded(Exception):
     """A turn is refused because it would exceed a session or user budget (maps to HTTP 429).
 
     Not a `ChemclawError`: a capacity refusal, not bad input, so no reject-and-continue boundary may
     swallow it.
+
+    `scope` says whose budget it was: `session` (this conversation's own cap, or its size ceiling;
+    a new conversation helps) or `account` (the person's rolling window; nothing in this account
+    helps until it resets). A surface needs the difference to lock one conversation or the whole
+    composer.
     """
+
+    scope: Literal["session", "account"] = "session"
+
+    def __init__(self, message: str, scope: Literal["session", "account"] = "session") -> None:
+        """Refuse with `message`, attributing the refusal to `scope`."""
+        super().__init__(message)
+        self.scope = scope
 
 
 @dataclass
@@ -314,9 +331,13 @@ class BudgetTracker:
         if counter is None:
             return
         if _over(max_turns, counter.turns):
-            raise BudgetExceeded(f"{scope} turn budget exhausted ({counter.turns} turns)")
+            raise BudgetExceeded(
+                f"{scope} turn budget exhausted ({counter.turns} turns)", _wire_scope(scope)
+            )
         if _over(max_tokens, counter.tokens):
-            raise BudgetExceeded(f"{scope} token budget exhausted ({counter.tokens} tokens)")
+            raise BudgetExceeded(
+                f"{scope} token budget exhausted ({counter.tokens} tokens)", _wire_scope(scope)
+            )
 
     def record(self, session_id: str, user: str | None, tokens: int) -> asyncio.Task[None] | None:
         """Book one completed turn and its metered tokens against the session and the user.
