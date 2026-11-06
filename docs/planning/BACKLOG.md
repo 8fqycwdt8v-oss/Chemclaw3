@@ -13,10 +13,6 @@ Provenance for older rows: `docs/archive/findings-2026-08.md` and git history.
 
 ## Open
 
-### CI speed
-
-- [ ] **Refresh `tests/impact_map.json` on a schedule** [S] — the pull-request selector (`tests/impact.py`) falls back to the whole tier once the map is older than 14 days, so an unrefreshed map silently returns every pull request to the slow path. Today the map is rebuilt by hand (`make up db-migrate`, then `make impact-map`, commit the file); a weekly Actions job that opens the refresh pull request needs a Gitea token with write access. Trigger: the first week a `test-impact` run reports FULL because the map aged out.
-
 ### Untrusted input and privileged surfaces
 
 - [ ] **Pass a BO campaign's round history to its activities by reference** [M] — `propose_next`/`record_campaign_run` take the whole history, so a cached run costs ~284 + 31.5 R + 0.21 R² KiB in the SDK core;
