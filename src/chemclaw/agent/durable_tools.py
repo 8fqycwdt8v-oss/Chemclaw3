@@ -21,7 +21,7 @@ from langchain.tools import ToolRuntime
 from pydantic import BaseModel, ConfigDict, Field
 from temporalio.api.enums.v1 import PendingActivityState, TaskQueueType
 from temporalio.api.taskqueue.v1 import TaskQueue
-from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
+from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, DescribeTaskQueueRequest
 from temporalio.client import Client, WorkflowExecutionDescription, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -30,7 +30,12 @@ from temporalio.types import MethodAsyncNoParam
 
 from chemclaw.agent.authz import authorize_trigger, require_actor
 from chemclaw.agent.framing import frame_untrusted
-from chemclaw.agent.job_launches import LaunchState, RunOutcome, launch_state_of, register_launch
+from chemclaw.agent.job_launches import (
+    RunOutcome,
+    ended_state_of_record,
+    launch_state_of,
+    register_launch,
+)
 from chemclaw.agent.tool_framing import defanged_payload
 from chemclaw.connectors.jobs import failed_job_reason
 from chemclaw.connectors.queued_workflow import QueuedToolWorkflow
@@ -98,14 +103,6 @@ _TERMINAL = {
     WorkflowExecutionStatus.CANCELED: "cancelled",
     WorkflowExecutionStatus.TERMINATED: "terminated",
     WorkflowExecutionStatus.TIMED_OUT: "timed_out",
-}
-
-
-# How a job record's `state` reads in the launch registry.
-_RECORDED_STATE: dict[str, LaunchState] = {
-    "completed": "completed",
-    "failed": "failed",
-    "cancelled": "cancelled",
 }
 
 
@@ -401,8 +398,8 @@ async def run_state(job_id: str, run_id: str = "") -> RunOutcome:
     run's result, which for most jobs is not a connector envelope and for all of them can be large.
     `run_id` names the run a registry row stands for (`""`: the latest). An id Temporal no longer
     knows is looked up in the job records; `unknown` is answered only when there is no record
-    either. Another tenant's id is left open (`None`), never `unknown`. Any other broker failure
-    raises `SubsystemUnavailableError`.
+    either and the namespace itself answers. Another tenant's id is left open (`None`), never
+    `unknown`. Any other broker failure raises `SubsystemUnavailableError`.
     """
     if not owns_workflow(job_id):
         return RunOutcome(None, "")
@@ -416,10 +413,28 @@ async def run_state(job_id: str, run_id: str = "") -> RunOutcome:
                 f"the durable subsystem did not answer for job {job_id!r} ({exc.status.name})"
             ) from exc
         record = await lookup_job_record(job_id)
-        if record is None:
-            return RunOutcome("unknown", "")
-        return RunOutcome(_RECORDED_STATE.get(record.state), "")
+        if record is not None:
+            return RunOutcome(ended_state_of_record(record.state), "")
+        await _require_namespace(client, job_id)
+        return RunOutcome("unknown", "")
     return RunOutcome(launch_state_of(description.status), description.run_id)
+
+
+async def _require_namespace(client: Client, job_id: str) -> None:
+    """Raise `SubsystemUnavailableError` unless the client's namespace answers.
+
+    A namespace that does not exist (a misconfigured deployment) also answers `NOT_FOUND` to a
+    workflow lookup, which would read as "this run is gone" for every open launch; a run is judged
+    unknown only on the word of a namespace that is there.
+    """
+    try:
+        await client.workflow_service.describe_namespace(
+            DescribeNamespaceRequest(namespace=client.namespace)
+        )
+    except RPCError as exc:
+        raise SubsystemUnavailableError(
+            f"job {job_id!r} was not found and the namespace did not answer ({exc.status.name})"
+        ) from exc
 
 
 async def _still_open(client: Client, job_id: str) -> DurableJobStatus:

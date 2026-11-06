@@ -6,8 +6,9 @@ until a reconcile found the run over. `close_launches_now` is the one call a wor
 end, and `close_launches_on_end` the wrapper a workflow's `run` goes through.
 
 Replay: the activity is scheduled only behind `workflow.patched`, so a history recorded before it
-existed replays unchanged. Best effort, as every closer: a failure to close never changes how the
-run ended.
+existed replays unchanged. The activity raises when the database cannot be written, so the
+activity's retry policy gets to try again; a workflow whose retries are spent only logs it, because
+a failure to close never changes how the run ended (the read-time reconcile closes the row).
 """
 
 import asyncio
@@ -20,7 +21,7 @@ from temporalio import activity, workflow
 from temporalio.exceptions import ActivityError, is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
-    from chemclaw.agent.job_launches import LaunchState, close_launches
+    from chemclaw.agent.job_launches import EndedState, close_launches_strict
     from chemclaw.core.config import settings
     from chemclaw.durable.publish import light_write_queue_wait_timeout
     from chemclaw.durable.registry import ActivityClass, durable_activity
@@ -36,7 +37,7 @@ class LaunchClosing(BaseModel):
     """The typed argument of `close_job_launches`: which job ended and how."""
 
     job_id: str = Field(min_length=1)
-    state: LaunchState
+    state: EndedState
 
 
 def own_run_id(job_id: str) -> str:
@@ -57,11 +58,14 @@ def own_run_id(job_id: str) -> str:
 @durable_activity("background", ActivityClass.IO)
 @activity.defn
 async def close_job_launches(closing: LaunchClosing) -> None:
-    """End the open launches of the workflow's own run; see `agent.job_launches.close_launches`."""
-    await close_launches(closing.job_id, closing.state, run_id=own_run_id(closing.job_id))
+    """End the open launches of the workflow's own run; a database failure raises, to be retried.
+
+    See `agent.job_launches.close_launches_strict`.
+    """
+    await close_launches_strict(closing.job_id, closing.state, run_id=own_run_id(closing.job_id))
 
 
-async def close_launches_now(state: LaunchState) -> None:
+async def close_launches_now(state: EndedState) -> None:
     """Close this workflow's launches as `state`. Never raises, cancellation included.
 
     Named on the background queue, the only one that serves the activity, whichever queue the
@@ -85,8 +89,9 @@ async def close_launches_now(state: LaunchState) -> None:
 async def close_launches_on_end(work: Awaitable[_T], *, on_success: bool) -> _T:
     """Await `work`, then close this workflow's launches as it ended.
 
-    `on_success=False` for a workflow whose success already closes them (a job record or a
-    push-back to the asking session); its failure and cancellation always do.
+    `on_success=False` for a workflow whose success already closes them with a guaranteed write (a
+    job record); its failure and cancellation always do. `on_success=True` where the success write
+    is best effort or absent: the close is idempotent and touches only rows still running.
     """
     try:
         result = await work

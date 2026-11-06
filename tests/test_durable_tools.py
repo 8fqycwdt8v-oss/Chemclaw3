@@ -787,11 +787,32 @@ class _RunHandle:
         raise AssertionError("the reconcile fetched a run's result")
 
 
-def _run_client(monkeypatch: pytest.MonkeyPatch, handle: Any) -> list[dict[str, Any]]:
+class _Namespaces:
+    """The workflow service's namespace lookup: answers, or fails as `RPCError`."""
+
+    def __init__(self, answers: bool) -> None:
+        self._answers = answers
+
+    async def describe_namespace(self, request: Any) -> Any:
+        from temporalio.service import RPCError, RPCStatusCode
+
+        if not self._answers:
+            raise RPCError("Namespace default is not found", RPCStatusCode.NOT_FOUND, b"")
+        return object()
+
+
+def _run_client(
+    monkeypatch: pytest.MonkeyPatch, handle: Any, *, namespace_answers: bool = True
+) -> list[dict[str, Any]]:
     """Point `connect()` at a client handing out `handle`; returns the handle requests made."""
     asked: list[dict[str, Any]] = []
 
     class _RunClient:
+        namespace = "default"
+
+        def __init__(self) -> None:
+            self.workflow_service = _Namespaces(namespace_answers)
+
         def get_workflow_handle(self, job_id: str, **kwargs: Any) -> Any:
             asked.append({"job_id": job_id, **kwargs})
             return handle
@@ -865,6 +886,41 @@ async def test_an_unknown_run_is_unknown_only_when_no_record_exists(
 
     async def _record(job_id: str) -> JobRecord:
         return JobRecord(job_id=job_id, connector="c", job="j", requested_by="a", state="failed")
+
+    monkeypatch.setattr(durable_tools, "lookup_job_record", _record)
+    assert (await durable_tools.run_state("job-1")).state == "failed"
+
+
+async def test_a_missing_namespace_is_an_outage_not_a_forgotten_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A misconfigured namespace answers NOT_FOUND to every lookup; none may read as `unknown`."""
+    from temporalio.service import RPCStatusCode
+
+    from chemclaw.core.errors import SubsystemUnavailableError
+
+    _run_client(monkeypatch, _GoneHandle(RPCStatusCode.NOT_FOUND), namespace_answers=False)
+
+    async def _none(job_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(durable_tools, "lookup_job_record", _none)
+    with pytest.raises(SubsystemUnavailableError):
+        await durable_tools.run_state("job-1")
+
+
+async def test_a_record_with_a_state_this_build_does_not_know_reads_as_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record proves the run ended; an unfamiliar state must not leave the launch open."""
+    from temporalio.service import RPCStatusCode
+
+    from chemclaw.durable.job_record import JobRecord
+
+    _run_client(monkeypatch, _GoneHandle(RPCStatusCode.NOT_FOUND))
+
+    async def _record(job_id: str) -> JobRecord:
+        return JobRecord(job_id=job_id, connector="c", job="j", requested_by="a", state="weird")
 
     monkeypatch.setattr(durable_tools, "lookup_job_record", _record)
     assert (await durable_tools.run_state("job-1")).state == "failed"
