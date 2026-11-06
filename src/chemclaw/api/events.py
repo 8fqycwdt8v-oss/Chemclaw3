@@ -689,7 +689,7 @@ class HandoffEvent(BaseModel):
 
 
 class ExhibitEvent(BaseModel):
-    """An artefact was created or revised — the header only; a surface fetches the body.
+    """An artefact was created, revised or deleted — the header only; a surface fetches the body.
 
     Emitted by the turn after the `create_exhibit`/`revise_exhibit` call that wrote it (`tool_call`,
     then `tool_result`, then this), and on the push-back stream `GET /sessions/{id}/events` when a
@@ -706,7 +706,9 @@ class ExhibitEvent(BaseModel):
     revision: int
     kind: ExhibitKind
     title: str
-    op: Literal["created", "revised"]
+    # `deleted` only on the push-back stream, for a person's delete: `revision` is the head that was
+    # removed, `author` who removed it; a surface drops the artefact.
+    op: Literal["created", "revised", "deleted"]
     author_kind: Literal["agent", "human"]
     author: str
     # The tool-call id of the `create_exhibit`/`revise_exhibit` call that wrote this revision, so a

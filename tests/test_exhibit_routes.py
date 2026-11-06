@@ -24,6 +24,7 @@ from chemclaw.agent.session_events import claim_unconsumed
 from chemclaw.api import app as front_door
 from chemclaw.api.app import create_app
 from chemclaw.api.auth import Principal, require_principal
+from chemclaw.api.events import ExhibitEvent
 from chemclaw.api.routes import exhibits as routes
 from chemclaw.api.routes.streams import exhibit_event
 from chemclaw.api.tool_results import content_address, store_tool_result
@@ -220,6 +221,64 @@ def test_the_session_cap_is_409_exhibit_limit(app: Any, monkeypatch: pytest.Monk
     assert _create(app, _ANA, session, body).status_code == 201
     full = _create(app, _ANA, session, body)
     assert full.status_code == 409 and full.json()["detail"]["code"] == "exhibit_limit"
+    # The declared body, whole: a surface may read the sentence as well as the code.
+    assert set(full.json()["detail"]) == {"code", "message"}
+
+
+def test_the_owner_or_the_creator_deletes_and_another_member_is_403(app: Any) -> None:
+    """Ben deletes what he made, not Ana's; Ana, the owner, deletes anything; Cat sees a 404."""
+    session = _shared(app)
+    doc = {"kind": "document", "title": "d", "spec": {"kind": "document", "markdown": "d"}}
+    anas = _create(app, _ANA, session, doc).json()["exhibit_id"]
+    bens = _create(app, _BEN, session, doc).json()["exhibit_id"]
+
+    refused = _as(app, _BEN).delete(f"/sessions/{session}/exhibits/{anas}")
+    assert refused.status_code == 403, refused.text
+    assert _as(app, _CAT).delete(f"/sessions/{session}/exhibits/{bens}").status_code == 404
+
+    assert _as(app, _BEN).delete(f"/sessions/{session}/exhibits/{bens}").status_code == 204
+    assert _as(app, _BEN).get(f"/sessions/{session}/exhibits/{bens}").status_code == 404
+    assert _as(app, _BEN).get(f"/sessions/{session}/exhibits/{bens}/revisions").status_code == 404
+    assert _as(app, _ANA).delete(f"/sessions/{session}/exhibits/{anas}").status_code == 204
+    assert _as(app, _ANA).get(f"/sessions/{session}/exhibits").json()["exhibits"] == []
+    # Gone is gone: a second delete is the unknown-id 404, not a 204.
+    assert _as(app, _ANA).delete(f"/sessions/{session}/exhibits/{anas}").status_code == 404
+
+
+def test_a_delete_frees_its_place_under_the_cap(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the cap, deleting one is how a chemist makes room without revising something else."""
+    monkeypatch.setattr(settings, "exhibit_max_per_session", 1)
+    session = _shared(app)
+    body = {"kind": "document", "title": "a", "spec": {"kind": "document", "markdown": "a"}}
+    xid = _create(app, _ANA, session, body).json()["exhibit_id"]
+    assert _create(app, _ANA, session, body).status_code == 409
+    assert _as(app, _ANA).delete(f"/sessions/{session}/exhibits/{xid}").status_code == 204
+    assert _create(app, _ANA, session, body).status_code == 201
+
+
+async def test_a_delete_is_pushed_to_the_sessions_other_tabs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other tabs hear `deleted`, naming who removed it, and drop the artefact."""
+    await migrated_db_or_skip()
+    monkeypatch.setattr(settings, "session_store", "postgres")
+    session = uuid4().hex
+    await routes._push(
+        ExhibitEvent(
+            exhibit_id="xb-0123456789abcdef",
+            revision=3,
+            kind="table",
+            title="Screen",
+            op="deleted",
+            author_kind="human",
+            author=_ANA.oid,
+        ),
+        session,
+    )
+    (pushed,) = await claim_unconsumed(session, kinds=(PUSH_KIND,))
+    event = exhibit_event(pushed.payload)
+    assert event is not None
+    assert (event.op, event.revision, event.author) == ("deleted", 3, _ANA.oid)
 
 
 def test_an_export_is_an_attachment_guarded_against_formulas(app: Any) -> None:

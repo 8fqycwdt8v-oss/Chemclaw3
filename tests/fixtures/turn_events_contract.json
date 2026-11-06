@@ -61,7 +61,7 @@
       "call_id": "str",
       "exhibit_id": "str",
       "kind": "Literal['document', 'table', 'structures', 'chart', 'result', 'link', 'geometry', 'html']",
-      "op": "Literal['created', 'revised']",
+      "op": "Literal['created', 'revised', 'deleted']",
       "revision": "int",
       "session_id": "str",
       "title": "str"

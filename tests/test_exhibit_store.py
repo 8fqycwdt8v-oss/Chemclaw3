@@ -176,6 +176,43 @@ async def test_a_session_at_its_cap_is_refused_another(
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)
+async def test_a_delete_takes_every_revision_and_touches_nothing_else(backend: str) -> None:
+    """Scoped to its session; its revisions go with it; a write after it finds nothing."""
+    store = await _backend(backend)
+    session, other = _session(), _session()
+    gone = await store.create(session, title="a", spec=_doc("1"), author_kind="agent", author="x")
+    await store.append(
+        session,
+        gone.exhibit_id,
+        spec=_doc("2"),
+        parent_revision=1,
+        author_kind="human",
+        author="ana",
+    )
+    kept = await store.create(session, title="b", spec=_doc("b"), author_kind="agent", author="x")
+
+    assert await store.delete(other, gone.exhibit_id) is None, "another session deleted it"
+    removed = await store.delete(session, gone.exhibit_id)
+    assert removed is not None
+    assert (removed.exhibit_id, removed.head_revision, removed.title) == (gone.exhibit_id, 2, "a")
+
+    assert await store.view(session, gone.exhibit_id) is None
+    assert await store.view(session, gone.exhibit_id, 1) is None
+    assert await store.revisions(session, gone.exhibit_id) is None
+    assert [h.exhibit_id for h in await store.headers(session)] == [kept.exhibit_id]
+    with pytest.raises(UnknownExhibit):
+        await store.append(
+            session,
+            gone.exhibit_id,
+            spec=_doc("3"),
+            parent_revision=2,
+            author_kind="human",
+            author="ana",
+        )
+    assert await store.delete(session, gone.exhibit_id) is None
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
 async def test_a_chosen_id_makes_create_a_create_or_return(backend: str) -> None:
     """The same id twice is one artefact; another session's id and a malformed one are refused.
 
