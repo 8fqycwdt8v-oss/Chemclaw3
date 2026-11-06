@@ -791,32 +791,44 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] tests, ADR, docs
 - [x] hide unauthorized tools from the model's surface; durable roles (signed payload)
 
-## Multi-project activity: backend (B1-B5)
-- [x] B1 `job_launches` (137): registered beside every `record_job_started`, closed by `record_job` and the push-back writer, reconciled on `GET /activity`
-- [x] B2 `GET /activity`: one bounded statement over owned and admitted sessions
-- [x] B3 `GET /events`: one resumable stream per person, claims nothing; retention of consumed rows checked (kept at the shipped 0)
-- [x] B4 `SessionSummary` flags, `session_id` on push-back frames, `scope` on a budget refusal, the stale 409 comment
-- [x] B5 `projects` and `session_placement` (138), `/projects`, `PATCH /sessions/{id}`, `GET /sessions?project=`
-- [x] tests, contract 2.1.0, ADRs, docs
-- Review: new tunables are module constants, not `Settings` fields (`agent/projects.py`, `agent/activity.py`, `agent/job_launches.py`, `api/routes/activity.py`), because adding a field requires a line in `.env.example`; a follow-up can promote them.
+## Multi-project activity: backend
+- [x] Running-job registry (`job_launches`, migration 137): a row per requesting conversation, written where a launch is announced to the turn, closed by the job record, the push-back writer and the workflows' own ends, reconciled against Temporal on reads
+- [x] `GET /activity`: one bounded statement over the conversations a person owns or was admitted to
+- [x] `GET /events`: one resumable stream per person that claims nothing; retention of consumed rows checked (kept at the shipped 0)
+- [x] Conversation list flags (turn running, jobs running, project), `session_id` on push-back frames, `scope` on a budget refusal
+- [x] Projects and per-person filing (`projects`, `session_placement`, migration 138): `/projects`, `PATCH /sessions/{id}`, `GET /sessions?project=`
+- [x] Tests, API contract 2.1.0, ADRs, docs
+- Review: the new tunables are module constants, not `Settings` fields, because a field needs a line in `.env.example`; `docs/planning/BACKLOG.md` lists them for promotion.
 
-## Multi-project activity: review fixes (R1-R6)
-- [x] R1 launch registry: status-only reconcile (C1), run identity (C4), register-then-probe (C5), dsn pass-through (C7), no-op store (C6), migration 139
-- [x] R2 closers: workflow failure/cancel closers, cancel route, reconcile from `/events`, the list paths and `/activity` (C2)
-- [x] R3 stream: cursor clamp + floor (C3), answerability filter (S2), straggler/claim/edge tests (T4, T5), two-tenant probe (S5)
-- [x] R4 projects: cap lock (S1), placement cleanup on member removal (S3), id/query lengths (S4), atomic PATCH (C8), isolation and parity tests (T1, T3, T8, T10)
-- [x] R5 budget scope tests (T11), OpenAPI responses (T12), erasure on Postgres (T13), ADR notes (C10), BACKLOG row, SQL comments
-- [x] R6 gates: lint, type, new and related tests, contract/golden/tenancy/layering/repo-map
-- Review: the fixes keep the tunables as module constants (BACKLOG row); `_session_connection` keeps its underscore (13 other modules import it); same-person-different-tenant isolation is the tenancy probe's, same-tenant isolation is SQL-owner scoping tested without RLS.
+## Multi-project activity: first review round
+- [x] Launch registry: status-only reconcile (never fetches a result), a row stands for one run (migration 139), insert-then-probe registration, a database address passed through to the closers, a no-op store without a database
+- [x] Closers: the workflows' failure and cancel paths close their launches; the event stream and the list routes reconcile too
+- [x] Stream: the resume cursor is clamped into a readable range; a question is shown only to people who could answer it; tests for stragglers and a concurrent model claim; a two-tenant probe
+- [x] Projects: the per-person cap is held under a lock, filings go with a removed membership, ids and query strings are bounded, a PATCH is atomic; isolation and parity tests
+- [x] Budget scope tests, OpenAPI responses, erasure on Postgres, ADR notes, the BACKLOG row
+- [x] Gates: lint, type, the new and related tests, the contract, golden, tenancy, layering and repo-map checks
+- Review: same-person-different-tenant isolation is the tenancy probe's; same-tenant isolation is the SQL owner scoping, tested without row-level security.
 
-## Multi-project activity: backend round 2 (B-1 to B-9)
-- [x] B-1 `GET /events` is 501 without a durable store (`GET /activity` stays an empty 200, as `GET /sessions`)
-- [x] B-2 the stream-cap 429 carries `X-Chemclaw-Stream-Cap: 1` and no `Retry-After`; the rate limit keeps `Retry-After`
-- [x] B-3 `job_failed.outcome` (`failed`, `cancelled`, `unknown`) on `GET /events`
-- [x] B-4 a completion's summary is the conversation's own push-back (migration 140 indexes the lookup), else the record's keys
-- [x] B-5 `newest_per_state` ends on the latest state; `session_count` counts only reachable, spoken-in filings
-- [x] B-6 stream position under RLS is the tenant's own; the global-sequence gap is an accepted weak signal (ADR)
-- [x] B-7 `awaiting_reported` is a bounded LRU on both streams
-- [x] B-8 a Temporal outage leaves the lists and `/activity` at 200 (test); per-process reconcile bound in the ADR
-- [x] B-9 gates re-run, openapi regenerated
-- Review: `Settings` fields avoided again (`.env.example` rule): `AWAITING_REPORTED_MAX` is a module constant beside the others.
+## Multi-project activity: second review round
+- [x] `GET /events` is 501 without a durable session store; `GET /activity` stays an empty 200 there
+- [x] The stream-cap 429 carries `X-Chemclaw-Stream-Cap: 1` and no `Retry-After`; the rate limit keeps `Retry-After`
+- [x] `job_failed.outcome` (`failed`, `cancelled`, `unknown`) on `GET /events`
+- [x] A completion's summary is the conversation's own push-back (migration 140 indexes the lookup), else the job record's keys
+- [x] A repeated question state is one frame and a new state another; `session_count` counts only reachable, spoken-in filings
+- [x] Stream position under row-level security is the tenant's own; the global-sequence gap is an accepted weak signal (ADR)
+- [x] The memory of reported questions is a bounded LRU on both streams
+- [x] A Temporal outage leaves the lists and `/activity` at 200; the reconcile bound per process is in the ADR
+- [x] Gates re-run, `schema/api/openapi.json` regenerated
+
+## Multi-project activity: third review round
+- [x] The conversation lists answer when their flags cannot be read, and close ended launches after the response
+- [x] `GET /activity` keeps a long-running job visible behind newer finished ones; every activity read runs with the JIT off; the awaiting filter of the stream is a keyed lookup
+- [x] Names keep joiners and direction marks that real scripts need and refuse control characters, direction overrides and blank-looking names
+- [x] `PATCH /sessions/{id}` returns the stored row with the caller's own `owned`; a rename is the owner's in the statement itself; project, rename and filing writes leave an audit line
+- [x] Migration 141 (three read indexes) with its lock notes in `infra/sql/README.md`; `GET /projects` counts in one grouped query
+- [x] The closing activity raises on a database failure so it is retried; a finished report or tournament closes its launches itself
+- [x] The operator's cancel closes nothing; the run's own end decides; one mapping from a record's state to a launch state
+- [x] The launch registry follows the configured database, not the session-store kind
+- [x] The event stream starts under one snapshot, ends after fifteen minutes to renew its identity, and reports a deterministic fault as non-retryable
+- [x] Removing a member unfiles first; registering a launch no longer waits on Temporal before the insert
+- Review: `schema/api/openapi.json` changes only in three route descriptions (`DELETE /jobs/{id}`, `GET /sessions`, `GET /sessions/shared`); no shape changes, and the contract version stays.
