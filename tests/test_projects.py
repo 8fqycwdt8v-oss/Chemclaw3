@@ -916,8 +916,7 @@ async def test_a_failure_while_unfiling_leaves_the_member_a_member(
 
     real_place = PostgresProjectStore.place
     monkeypatch.setattr(PostgresProjectStore, "place", failing)
-    with pytest.raises(ConnectionError):
-        alice.delete(f"/sessions/{sid}/members/{_BOB.oid}")
+    assert alice.delete(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 503
 
     members = await session_member_store().members(sid)
     assert [m.actor for m in members] == [_BOB.oid]
