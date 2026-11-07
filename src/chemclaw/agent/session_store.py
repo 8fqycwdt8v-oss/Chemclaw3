@@ -616,8 +616,14 @@ _OWNER_LIST = (
 _OWNER_TITLE = "UPDATE session_owners SET title = %s WHERE session_id = %s AND title IS NULL"
 # The owner's rename: unlike `_OWNER_TITLE` it overwrites, because a person naming their own
 # conversation outranks the name derived from its opening question.
-_OWNER_RENAME = "UPDATE session_owners SET title = %s WHERE session_id = %s"
-_OWNER_SUMMARY = "SELECT created_at, updated_at, title FROM session_owners WHERE session_id = %s"
+# The owner is part of the predicate, so a rename is the owner's even if a caller forgot to check.
+# `COALESCE`: a dev-mode row records no owner (`NULL`), which the gate treats as `""`.
+_OWNER_RENAME = (
+    "UPDATE session_owners SET title = %s WHERE session_id = %s AND COALESCE(owner, '') = %s"
+)
+_OWNER_SUMMARY = (
+    "SELECT created_at, updated_at, title, owner FROM session_owners WHERE session_id = %s"
+)
 
 # The per-table predicate for deleting one session's rows.
 #
@@ -1092,6 +1098,15 @@ def owner_permits(owner: str | None, actor: str | None) -> bool:
     return bool(actor) and owner == actor
 
 
+class OwnerSummary(NamedTuple):
+    """One `session_owners` row's header: when it was made and last active, its name and owner."""
+
+    created_at: datetime
+    updated_at: datetime | None
+    title: str | None
+    owner: str | None
+
+
 class SessionOwnerStore:
     """Durable session-ownership registry, so a restarted front door can reattach a client.
 
@@ -1140,20 +1155,22 @@ class SessionOwnerStore:
                 await cur.execute(_OWNER_TITLE, (title, session_id))
             await conn.commit()
 
-    async def rename(self, session_id: str, title: str) -> None:
-        """Replace a session's name (the owner's act; the route has already checked it)."""
+    async def rename(self, session_id: str, owner: str | None, title: str) -> bool:
+        """Replace a session's name when `owner` is its recorded owner; whether a row changed."""
         async with self._connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(_OWNER_RENAME, (title, session_id))
+                await cur.execute(_OWNER_RENAME, (title, session_id, owner or ""))
+                renamed = cur.rowcount > 0
             await conn.commit()
+        return renamed
 
-    async def summary(self, session_id: str) -> tuple[datetime, datetime | None, str | None] | None:
-        """`(created_at, updated_at, title)` of one session, or `None` when there is no such row."""
+    async def summary(self, session_id: str) -> OwnerSummary | None:
+        """One session's header, or `None` when there is no such row."""
         async with self._connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(_OWNER_SUMMARY, (session_id,))
                 row = await cur.fetchone()
-        return (row[0], row[1], row[2]) if row else None
+        return OwnerSummary(row[0], row[1], row[2], row[3]) if row else None
 
     async def list_for_owner(
         self, owner: str | None

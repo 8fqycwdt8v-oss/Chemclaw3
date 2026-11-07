@@ -30,6 +30,7 @@ from chemclaw.agent.projects import PostgresProjectStore
 from chemclaw.agent.session_events import record_session_event
 from chemclaw.agent.session_store import PostgresHistoryProvider, SessionOwnerStore
 from chemclaw.api.app import create_app
+from chemclaw.api.routes import activity as routes_activity
 from chemclaw.api.routes.activity import user_event_frames
 from chemclaw.api.tool_results import store_tool_result
 from chemclaw.core import db
@@ -71,10 +72,9 @@ _NEUTRAL: dict[Route, str] = {
     ("GET", "/openapi.json"): "the contract document: the same for everyone",
     ("GET", "/profiles"): "the registered agent profiles: deployment configuration, not data",
     ("GET", "/events"): (
-        "an endless stream over the caller's own conversations, which names no resource a "
-        "foreign tenant could reach and cannot be read to its end here; its statements are "
-        "`GET /activity`'s (probed below), and the stream tests below read the stream itself as "
-        "each tenant"
+        "a stream over the caller's own conversations, which names no resource a foreign "
+        "tenant could reach; it is read over HTTP as each tenant, to the end of its shortened "
+        "lifetime, by the stream tests below"
     ),
     ("GET", "/notes/{note_id}"): (
         "the knowledge graph is one repository for the deployment (`kg_store=git`); the start-up "
@@ -855,6 +855,34 @@ async def test_the_event_stream_of_one_tenant_carries_nothing_of_another(
         "GLOBEX's stream carried ACME's data"
     )
     assert "s-stream-" + GLOBEX not in acme, "ACME's stream carried GLOBEX's data"
+
+
+async def test_the_event_stream_route_binds_each_requests_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over HTTP, with tenancy on: the tenant a token names is the tenant the stream reads.
+
+    The frame generators are tested directly above with the tenant bound by the test; this opens
+    the route itself as two tenants, so it is the request task's own binding that is under test. The
+    stream's lifetime is shortened so that it ends, with its renewal frame, and can be read whole.
+    """
+    monkeypatch.setattr(routes_activity, "USER_STREAM_MAX_SECONDS", 0.4)
+    monkeypatch.setattr(routes_activity, "spread_poll_interval", lambda: 0.05)
+    async with two_tenant_world(monkeypatch) as world:
+        await _seed_stream(world)
+        answers = {
+            tenant: world.call(tenant, "GET", "/events", params={"after": "0-0"})
+            for tenant in (ACME, GLOBEX)
+        }
+    for tenant, answer in answers.items():
+        assert answer.status_code == 200, (tenant, answer.text[:200])
+        assert answer.text.count("event: stream_ready") == 1
+        assert "job_started" in answer.text and "awaiting_answer" in answer.text, tenant
+        assert "stream_lagged" in answer.text, "the stream did not end at its lifetime"
+    acme, globex = answers[ACME].text, answers[GLOBEX].text
+    assert MARKER in acme and "globex" in globex
+    assert MARKER not in globex and f"s-stream-{ACME}" not in globex
+    assert f"s-stream-{GLOBEX}" not in acme
 
 
 async def test_the_stream_probe_notices_a_leak_when_the_policies_do_not_bind(

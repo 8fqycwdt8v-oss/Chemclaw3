@@ -1251,10 +1251,10 @@ class HypothesisTournamentWorkflow:
     async def run(self, request: TournamentRequest) -> ConnectorJobResult:
         """Run the tournament and return the ranked field in a pollable envelope.
 
-        A failure or cancel also ends the launches that asked for it; a success is closed by the
-        run record `_record_run` writes.
+        The launches that asked for it end with the run, whichever way: the run record
+        `_record_run` writes is best effort, so a success closes here too (idempotent).
         """
-        return await close_launches_on_end(self._rank(request), on_success=False)
+        return await close_launches_on_end(self._rank(request), on_success=True)
 
     async def _rank(self, request: TournamentRequest) -> ConnectorJobResult:
         """The tournament itself, stage by stage."""

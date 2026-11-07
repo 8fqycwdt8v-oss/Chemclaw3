@@ -8,7 +8,6 @@ patch seam (see `chemclaw/api/routes/README.md`).
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
 from chemclaw.agent.durable_tools import DurableJobStatus
-from chemclaw.agent.job_launches import close_launches
 from chemclaw.api import app as front_door
 from chemclaw.api.auth import Principal
 from chemclaw.api.deps import CurrentUser, _is_reviewer, _resolve_session
@@ -101,7 +100,8 @@ async def cancel_durable_job(
     A run has no single owner: identical requests join one run (the workflow id excludes the
     requester), so cancelling it cancels it for everyone. It is therefore gated on the privileged
     role. Cooperative: 202 once the request is delivered; poll `GET /jobs/{id}` for the outcome.
-    The job's launches in `GET /activity` end as `cancelled` at once.
+    The job's launches in `GET /activity` end when the run does, as the run ends: `cancelled` when
+    it honours the cancel, `completed` or `failed` when it finishes anyway.
     """
     if not _is_reviewer(principal):
         raise HTTPException(
@@ -111,9 +111,6 @@ async def cancel_durable_job(
         )
     if not await front_door.cancel_job(job_id):
         raise HTTPException(status_code=404, detail="no such job")
-    # The cancel is cooperative and runs no workflow code that closes the launches, so the
-    # operator's request is the closer. Without a run: the cancel names the job, not a run.
-    await close_launches(job_id, "cancelled")
     return {"status": "cancelling", "job_id": job_id}
 
 

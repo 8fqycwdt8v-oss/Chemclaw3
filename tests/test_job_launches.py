@@ -51,9 +51,15 @@ class _RecordingStore:
     def __init__(self) -> None:
         self.registered: list[tuple[Any, ...]] = []
         self.closed: list[tuple[Any, ...]] = []
+        self.learned: list[tuple[str, str, str]] = []
+        self.events: list[str] = []
 
     async def register(self, *args: Any) -> None:
+        self.events.append("register")
         self.registered.append(args)
+
+    async def learn_run(self, job_id: str, session_id: str, run_id: str) -> None:
+        self.learned.append((job_id, session_id, run_id))
 
     async def close(self, *args: Any) -> int:
         self.closed.append(args)
@@ -75,12 +81,15 @@ class _Handle:
         self.id = job_id
         self.result_run_id = result_run_id
         self.described = 0
+        self.events: list[str] | None = None
         self._status = status
         self._run_id = run_id
         self._error = error
 
     async def describe(self) -> Any:
         self.described += 1
+        if self.events is not None:
+            self.events.append("describe")
         if self._error is not None:
             raise self._error
         return SimpleNamespace(status=self._status, run_id=self._run_id)
@@ -138,12 +147,13 @@ async def test_nothing_is_written_without_a_session_an_actor_or_a_job(
     assert store.registered == []
 
 
-async def test_a_deployment_without_a_durable_registry_writes_and_probes_nothing(
+async def test_a_process_with_no_session_database_writes_and_probes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the in-process session store there is nothing to list, so nothing is kept or asked."""
+    """With no database to name there is nothing to list, so nothing is kept or asked."""
     job_launches.job_launch_store.cache_clear()
-    monkeypatch.setattr(settings, "session_store", "memory")
+    monkeypatch.setattr(settings, "session_store_dsn", "")
+    monkeypatch.setattr(settings, "postgres_dsn", "")
     try:
         assert isinstance(job_launches.job_launch_store(), NoLaunchStore)
         handle = _Handle("job-1")
@@ -154,6 +164,24 @@ async def test_a_deployment_without_a_durable_registry_writes_and_probes_nothing
             undo()
         assert handle.described == 0, "a registry nobody reads cost a Temporal call"
         assert await close_launches("job-1", "completed") == 0
+    finally:
+        job_launches.job_launch_store.cache_clear()
+
+
+async def test_a_worker_on_the_in_process_session_store_still_gets_the_durable_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`CHEMCLAW_SESSION_STORE=memory` is the shipped default and says nothing about Postgres.
+
+    A worker's push-backs and job records go to the database whatever the store kind, so its
+    closers must too; keyed on the kind, they would silently never close a row.
+    """
+    job_launches.job_launch_store.cache_clear()
+    monkeypatch.setattr(settings, "session_store", "memory")
+    monkeypatch.setattr(settings, "postgres_dsn", "postgresql://u:p@db.invalid/x")
+    monkeypatch.setattr(settings, "session_store_dsn", "")
+    try:
+        assert isinstance(job_launches.job_launch_store(), job_launches.PostgresJobLaunchStore)
     finally:
         job_launches.job_launch_store.cache_clear()
 
@@ -183,12 +211,16 @@ async def test_a_rejoined_run_learns_its_run_id_from_the_description(
     store: _RecordingStore,
 ) -> None:
     """A handle fetched by id carries no run id; the registry asks for it."""
+    handle = _Handle("job-1", result_run_id=None, run_id="run-7")
+    handle.events = store.events
     undo = _turn("s-1", "alice")
     try:
-        await register_launch(_Handle("job-1", result_run_id=None, run_id="run-7"), "calc")
+        await register_launch(handle, "calc")
     finally:
         undo()
-    assert store.registered[0][-1] == "run-7"
+    assert store.registered[0][-1] == "", "the insert waited for a Temporal call"
+    assert store.events == ["register", "describe"], "the row must exist before Temporal is asked"
+    assert store.learned == [("job-1", "s-1", "run-7")]
 
 
 async def test_a_run_found_over_at_registration_is_closed_on_the_spot(
@@ -690,3 +722,52 @@ async def _full_row(job_id: str) -> dict[str, Any]:
     assert row is not None
     keys = ("run_id", "state", "seq", "started_at", "actor", "kind", "plan_step", "ended_at")
     return dict(zip(keys, row, strict=True))
+
+
+# --- one mapping, one narrow closer type, a closer that can be retried --------------------------
+
+
+@pytest.mark.parametrize(
+    ("recorded", "expected"),
+    [
+        ("completed", "completed"),
+        ("cancelled", "cancelled"),
+        ("failed", "failed"),
+        ("a state a later build invents", "failed"),
+        ("", "failed"),
+    ],
+)
+def test_a_finished_records_state_reads_one_way_everywhere(recorded: str, expected: str) -> None:
+    """A record exists only for a run that ended, so nothing it says leaves the run open."""
+    assert job_launches.ended_state_of_record(recorded) == expected
+
+
+def test_a_closer_cannot_be_asked_to_write_running() -> None:
+    """`running` with an end time violates the table's check; the closers' type excludes it."""
+    from typing import get_args
+
+    assert "running" not in get_args(job_launches.EndedState)
+    every = {value for arm in get_args(job_launches.LaunchState) for value in get_args(arm)}
+    assert every == {"running", *get_args(job_launches.EndedState)}
+
+
+async def test_the_strict_close_raises_where_the_best_effort_one_swallows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retrying caller needs the failure; a caller whose job has finished must not get one."""
+
+    class _Down:
+        async def close(self, *args: Any) -> int:
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(job_launches, "job_launch_store", lambda: _Down())
+    with pytest.raises(ConnectionError):
+        await job_launches.close_launches_strict("job-1", "failed")
+    assert await close_launches("job-1", "failed") == 0
+
+
+def test_the_memory_of_asked_runs_holds_more_than_a_reconcile_pass_can_open() -> None:
+    """Evicting a run before its interval is up would re-describe it on every read."""
+    from chemclaw.agent.activity import OPEN_RUNS_MAX
+
+    assert job_launches.CHECKED_RUNS_MAX > 100 * OPEN_RUNS_MAX
