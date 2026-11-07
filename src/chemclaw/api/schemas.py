@@ -7,6 +7,7 @@ drive them without an app. `content_address` is just a hash; whether a ref is st
 set the route reads and passes in.
 """
 
+import unicodedata
 from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Literal
@@ -156,17 +157,38 @@ class SharedSessionSummary(BaseModel):
     project_id: str | None = None
 
 
-def _clean_name(value: str, *, limit: int, what: str) -> str:
-    """`value` with its whitespace collapsed, refused when empty, unprintable or over `limit`.
+#: Unicode general categories a name may not contain: control, surrogate, private-use, unassigned,
+#: and the line and paragraph separators. Format characters (`Cf`) are not on it: the zero-width
+#: joiner makes emoji sequences, the non-joiner spells Persian, Urdu and Indic words, and the
+#: left/right marks order mixed-direction text.
+_REFUSED_CATEGORIES = frozenset({"Cc", "Cs", "Co", "Cn", "Zl", "Zp"})
+#: The bidirectional embeddings, overrides and isolates: they reorder the text around them, so a
+#: name could display as something else than what it is (and in a log line, mislead the reader).
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+#: Characters that draw nothing yet are letters or symbols, so no category test sees them as blank.
+_BLANK_FILLERS = frozenset("\u2800\u3164\u115f\u1160\uffa0")
+#: A name made only of these (spaces, format characters, bare combining marks, fillers) is empty to
+#: the eye.
+_INVISIBLE_CATEGORIES = frozenset({"Zs", "Cf", "Mn", "Me"})
 
-    Names are displayed by every client and may be quoted into logs, so control characters are
-    refused rather than stripped, and length is bounded here rather than by the database error.
+
+def _clean_name(value: str, *, limit: int, what: str) -> str:
+    """`value` with its whitespace collapsed, refused when blank, unsafe to display or over `limit`.
+
+    Names are displayed by every client and may be quoted into logs, so control characters and
+    direction overrides are refused rather than stripped, as is a name that shows nothing; length
+    is bounded here rather than by the database error. Joiners and direction marks that real
+    scripts need are kept.
     """
     cleaned = " ".join(value.split())
     if not cleaned:
         raise ValueError(f"{what} must not be blank")
-    if not cleaned.isprintable():
-        raise ValueError(f"{what} must not contain control characters")
+    if any(unicodedata.category(c) in _REFUSED_CATEGORIES or c in _BIDI_CONTROLS for c in cleaned):
+        raise ValueError(f"{what} must not contain control or direction-override characters")
+    if all(
+        unicodedata.category(c) in _INVISIBLE_CATEGORIES or c in _BLANK_FILLERS for c in cleaned
+    ):
+        raise ValueError(f"{what} must not be blank")
     if len(cleaned) > limit:
         raise ValueError(f"{what} is at most {limit} characters")
     return cleaned

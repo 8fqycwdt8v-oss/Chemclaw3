@@ -21,7 +21,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from chemclaw.agent.job_launches import LaunchState, close_launches
+from chemclaw.agent.job_launches import EndedState, close_launches
 from chemclaw.core import db
 from chemclaw.core.config import settings
 
@@ -54,7 +54,7 @@ _RESTORE = "UPDATE session_events SET consumed_at = NULL WHERE id = %s"
 
 
 # The push-back kinds that say a job has ended, and how.
-_ENDS_A_JOB: dict[str, LaunchState] = {"job_completed": "completed", "job_failed": "failed"}
+_ENDS_A_JOB: dict[str, EndedState] = {"job_completed": "completed", "job_failed": "failed"}
 
 
 class SessionEvent(BaseModel):

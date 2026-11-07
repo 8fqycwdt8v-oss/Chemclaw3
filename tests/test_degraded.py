@@ -42,6 +42,9 @@ _EXPECTED_SUBSYSTEMS = {
     # and the read-time reconcile closes the row, so the counter is the only trace.
     "job_launch_register",
     "job_launch_close",
+    # `agent/activity.py`: the running flags of a conversation list page that could not be read. The
+    # list answers with quiet rows, so the counter is the only trace.
+    "conversation_flags",
     # `core/notify.py`: a `LISTEN` connection that dropped (the calc claims' and the turn relay's).
     # Its waiters re-read on their fallback poll, so nothing is lost but latency.
     "pg_listen",

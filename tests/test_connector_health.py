@@ -363,11 +363,13 @@ def test_the_queue_half_spends_one_budget_rather_than_one_per_step(
     """The queue half spends one budget rather than one per step.
 
     `/readyz` runs this sweep inside a kubelet probe whose timeout is derived from
-    `connector_health_timeout_seconds`, so the connect and the RPC share it. Both fakes hang for ten
-    times a 0.1 s budget, so the assertion is about the bound, not machine speed.
+    `connector_health_timeout_seconds`, so the connect and the RPC share it. The connect takes the
+    whole budget and the RPC hangs for ten times it. A sweep spending one budget per step takes at
+    least two, and lateness can only add to that, so a bound just under two budgets is exact for the
+    fault and leaves a loaded machine most of a budget of scheduling delay.
     """
     _bundles(tmp_path, monkeypatch, durable=_jobs_only("durable"), other=_jobs_only("other"))
-    budget = 0.1
+    budget = 1.0
     monkeypatch.setattr(settings, "connector_health_timeout_seconds", budget)
 
     class _HangingService:
@@ -386,7 +388,7 @@ def test_the_queue_half_spends_one_budget_rather_than_one_per_step(
     elapsed = time.monotonic() - started
 
     assert _states(result) == {"durable": "unknown", "other": "unknown"}
-    assert elapsed < budget * 2, (
+    assert elapsed < budget * 1.9, (
         f"the sweep took {elapsed:.3f}s against a {budget}s budget: the connect and the RPC are "
         "spending one each, so a probe timeout derived from that number cannot bound it"
     )
@@ -435,9 +437,11 @@ def test_the_http_half_bounds_the_answer_rather_than_each_socket_read(
 
     `httpx.AsyncClient(timeout=...)` restarts per read, so a trickling `/healthz` could hold the
     sweep far past the budget the chart's probe timeout is derived from. Two bundles on the same
-    slow server, because the sweep bound holds only if probes run concurrently.
+    slow server, because the sweep bound holds only if probes run concurrently. The trickle lasts 32
+    budgets (64 bytes, half a budget apart), so a bound of eight is far under the fault and leaves a
+    loaded machine several budgets of scheduling delay.
     """
-    budget = 0.2
+    budget = 0.5
 
     async def _measure() -> tuple[list[ConnectorHealth], float]:
         # Half the budget: each read is inside a per-read timeout of `budget`, while the whole
@@ -462,7 +466,7 @@ def test_the_http_half_bounds_the_answer_rather_than_each_socket_read(
     result, elapsed = asyncio.run(_measure())
 
     assert _states(result) == {"slow": "unreachable", "slower": "unreachable"}
-    assert elapsed < budget * 3, (
+    assert elapsed < budget * 8, (
         f"the sweep took {elapsed:.3f}s against a {budget}s budget: a trickling health route "
         "restarts httpx's per-read timeout forever, so only a wall clock bounds it"
     )

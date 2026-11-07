@@ -64,6 +64,12 @@ identity" below).
   F4-T2/F4-T4 were deleted, having never acquired a caller. What that guarantee rested on holds
   anyway and more simply — there is no client secret at rest because there is no outbound token
   exchange at all.
+- **A long-lived stream renews its identity.** `GET /events` reads the caller's principal and roles
+  once, when it opens, and `Principal` carries no token expiry, so the stream ends after
+  `USER_STREAM_MAX_SECONDS` (15 minutes) and the reconnect authenticates again; a revoked token or a
+  removed role takes effect within that time. Every poll still scopes its rows to the sessions the
+  caller owns or was admitted to, so membership changes are immediate
+  (`D-2026-11-05-the-user-stream-reads-by-cursor-and-claims-nothing`).
 - **The read-only MCP face** (`CHEMCLAW_COMPONENT=mcp-face`, `api/mcp_face.py`) exposes this
   system as a tool to another agent. It is **off by default** in the chart (`mcpFace.enabled`), its
   whole authorization is one bearer token named by `mcp_face_token_env` (an unset variable refuses

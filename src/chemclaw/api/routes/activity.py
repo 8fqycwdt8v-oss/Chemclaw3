@@ -14,10 +14,12 @@ one with `durable: false` (as `GET /sessions` does) and `GET /events` is a 501.
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
+import psycopg
 from fastapi import FastAPI, HTTPException, Query, Request
 from sse_starlette.sse import EventSourceResponse
 
@@ -37,6 +39,7 @@ from chemclaw.api import app as front_door
 from chemclaw.api.deps import CurrentUser
 from chemclaw.api.events import (
     TURN_EVENT_REF,
+    ErrorCode,
     ErrorEvent,
     JobCompletedEvent,
     JobFailedEvent,
@@ -64,6 +67,7 @@ from chemclaw.api.schemas import (
 from chemclaw.api.state import state, take_event_stream_slot
 from chemclaw.core.bounded import BoundedLru
 from chemclaw.core.config import settings
+from chemclaw.core.errors import SubsystemUnavailableError
 from chemclaw.core.identity_context import get_current_correlation_id
 from chemclaw.core.metrics import METRICS
 from chemclaw.durable.awaiting import AWAITING_KIND
@@ -83,6 +87,12 @@ ACTIVITY_MAX_WINDOW = timedelta(days=7)
 #: most passes ask nothing.
 RECONCILE_EVERY_POLLS = 10
 
+#: How long one user stream stays open. The caller's identity and roles are read once, when the
+#: stream opens, so the stream ends (with a retryable error frame) at this age and the reconnect
+#: (`Last-Event-ID`) is authenticated afresh: a person who left a group or whose token was revoked
+#: is cut off within this time. `Principal` carries no token expiry to end it sooner.
+USER_STREAM_MAX_SECONDS = 15 * 60
+
 #: The header, and the `detail`, of the 429 for the per-user stream cap. The rate limiter's 429 on
 #: the same route carries `Retry-After`; this one never does, so a client tells them apart by that.
 STREAM_CAP_HEADER = "X-Chemclaw-Stream-Cap"
@@ -91,6 +101,10 @@ STREAM_CAP_DETAIL = "event stream cap reached"
 # `<newest session_events id>-<newest job_launches seq>`: both counters in one opaque token, the
 # SSE `id:` of every frame and the value `Last-Event-ID` carries back.
 _CURSOR = re.compile(r"^([0-9]{1,18})-([0-9]{1,18})$")
+
+
+class StreamIdentityExpired(Exception):
+    """A user stream reached `USER_STREAM_MAX_SECONDS`; its client reconnects to be re-checked."""
 
 
 def format_cursor(event_id: int, seq: int) -> str:
@@ -301,6 +315,8 @@ async def user_event_frames(
     poll_seconds: float,
     status_of: StatusOf | None = None,
     max_polls: int | None = None,
+    max_seconds: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[dict[str, str]]:
     """The user stream's frames: a `stream_ready`, then every change in the actor's conversations.
 
@@ -311,11 +327,22 @@ async def user_event_frames(
     `GET /activity`. Each frame's `id:` is the position after it. `routes` are the names a
     question can be asked of the actor under. With `status_of`, the actor's launches that Temporal
     says have ended are closed every `RECONCILE_EVERY_POLLS` polls, and the closes arrive as
-    frames. `max_polls` bounds the loop for tests.
+    frames. `max_polls` bounds the loop for tests. Past `max_seconds` on `clock` the stream raises
+    `StreamIdentityExpired` before reading again, so the caller can end it for a re-authenticated
+    reconnect.
+
+    A new connection reads the tail and the rows already visible under one snapshot
+    (`ActivityReader.open_at_tail`): those are history; a row that commits afterwards is news even
+    when its id is below the tail.
     """
-    tail = await reader.tail()
-    fresh = start is None
-    position = _Position(*(tail if start is None else resume_position(start, tail)))
+    opened = clock()
+    if start is None:
+        tail, seen = await reader.open_at_tail(actor, routes)
+        position = _Position(*tail)
+        position.sent_events.update(e.id for e in seen.events)
+        position.sent_launches.update(c.seq for c in seen.launches)
+    else:
+        position = _Position(*resume_position(start, await reader.tail()))
     yield sse_frame(
         StreamReadyEvent(cursor=position.cursor()),
         event_id=position.cursor(),
@@ -323,17 +350,13 @@ async def user_event_frames(
     awaiting_reported = new_awaiting_memory()
     polls = 0
     while max_polls is None or polls < max_polls:
+        if max_seconds is not None and clock() - opened >= max_seconds:
+            raise StreamIdentityExpired
         if status_of is not None and polls % RECONCILE_EVERY_POLLS == 0:
             await reconcile_open_launches(reader, actor, status_of)
         changes = await reader.changes(
             actor, routes, position.event_id - CHANGES_LOOKBACK, position.seq - CHANGES_LOOKBACK
         )
-        if fresh:
-            # The lookback re-read of a brand-new connection returns history up to where it opened,
-            # which is not news; whatever landed after that position is.
-            position.sent_events.update(e.id for e in changes.events if e.id <= position.event_id)
-            position.sent_launches.update(c.seq for c in changes.launches if c.seq <= position.seq)
-            fresh = False
         for frame in _frames(changes, position, awaiting_reported):
             yield frame
         position.advance(changes)
@@ -417,33 +440,19 @@ async def user_events(
             headers={STREAM_CAP_HEADER: "1"},
         )
 
-    async def _events() -> AsyncIterator[dict[str, str]]:
-        try:
-            async for frame in user_event_frames(
-                principal.oid,
-                routing_identities(principal),
-                start,
-                reader=ActivityReader(),
-                poll_seconds=spread_poll_interval(),
-                status_of=front_door.run_state,
-            ):
-                yield frame
-        except Exception as exc:
-            METRICS.increment("chemclaw_db_unavailable_total")
-            logger.warning("user event stream ended: %s", exc)
-            yield sse_frame(
-                ErrorEvent(
-                    message="The connection to the event stream was lost; reconnect to resume.",
-                    code="storage_unavailable",
-                    retryable=True,
-                    correlation_id=correlation_id,
-                )
-            )
-
+    frames = user_event_frames(
+        principal.oid,
+        routing_identities(principal),
+        start,
+        reader=ActivityReader(),
+        poll_seconds=spread_poll_interval(),
+        status_of=front_door.run_state,
+        max_seconds=USER_STREAM_MAX_SECONDS,
+    )
     handed_off = False
     try:
         response = SlotBoundEventStream(
-            _events(),
+            guarded_frames(frames, correlation_id),
             release=release_slot,
             ping=settings.service_sse_ping_seconds,
             send_timeout=settings.service_sse_send_timeout_seconds,
@@ -454,6 +463,63 @@ async def user_events(
     finally:
         if not handed_off:
             release_slot()
+
+
+#: What a stream failure is called to the client. A lost connection, a statement timeout, a missing
+#: table during a rollout or an unreachable broker is worth retrying; an identity that has aged out
+#: is retried to be re-checked; anything else (a `DataError` from a bad row, a programming error) is
+#: a fault in the stream's own code or data, where an automatic reconnect would meet it again.
+_RETRYABLE_STORAGE_FAULTS = (
+    psycopg.OperationalError,
+    psycopg.errors.UndefinedTable,
+    ConnectionError,
+    TimeoutError,
+    SubsystemUnavailableError,
+)
+
+
+async def guarded_frames(
+    frames: AsyncIterator[dict[str, str]], correlation_id: str
+) -> AsyncIterator[dict[str, str]]:
+    """`frames`, ending in an `error` frame (never an exception) when they stop.
+
+    `StreamIdentityExpired` -> `stream_lagged`, retryable: the stream is simply reopened (the
+    reconnect re-runs authentication). A database or broker fault -> `storage_unavailable`,
+    retryable, counted as an outage. Any other exception -> `internal`, not retryable, logged as an
+    error with its trace: a bad row would otherwise reconnect and fail in a loop. `Exception` only,
+    so a client disconnect is not reported as a fault.
+    """
+    message: str
+    code: ErrorCode
+    retryable: bool
+    try:
+        async for frame in frames:
+            yield frame
+        return
+    except StreamIdentityExpired:
+        message, code, retryable = (
+            "The event stream was renewed; reconnect to resume.",
+            "stream_lagged",
+            True,
+        )
+    except _RETRYABLE_STORAGE_FAULTS as exc:
+        METRICS.increment("chemclaw_db_unavailable_total")
+        logger.warning("user event stream ended: %s", exc)
+        message, code, retryable = (
+            "The connection to the event stream was lost; reconnect to resume.",
+            "storage_unavailable",
+            True,
+        )
+    except Exception:
+        logger.exception("user event stream failed")
+        message, code, retryable = (
+            "The event stream failed; read the activity list instead.",
+            "internal",
+            False,
+        )
+    yield sse_frame(
+        ErrorEvent(message=message, code=code, retryable=retryable, correlation_id=correlation_id)
+    )
 
 
 def register(app: FastAPI) -> None:

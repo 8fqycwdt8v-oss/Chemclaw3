@@ -238,3 +238,137 @@ async def test_a_cancelled_queued_call_closes_its_launch_as_cancelled() -> None:
             gate.set()
     assert await _state(job) == "cancelled"
     assert (session_id, "job_failed") in notified, "the detached session was not told"
+
+
+class _FlakyStore(PostgresJobLaunchStore):
+    """The real registry whose `close` fails its first `failures` calls, as a restart would."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures = failures
+        self.attempts = 0
+
+    async def close(self, job_id: str, state: Any, run_id: str = "") -> int:
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise ConnectionError("the database restarted")
+        return await super().close(job_id, state, run_id)
+
+
+async def test_the_closing_activity_raises_when_the_database_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Swallowed inside the activity, a database blip could never reach the retry policy."""
+    from temporalio.testing import ActivityEnvironment
+
+    from chemclaw.durable.launch_close import LaunchClosing
+
+    flaky = _FlakyStore(failures=1)
+    monkeypatch.setattr(job_launches, "job_launch_store", lambda: flaky)
+    with pytest.raises(ConnectionError):
+        await ActivityEnvironment().run(
+            close_job_launches, LaunchClosing(job_id="closer-raises", state="failed")
+        )
+
+
+async def test_a_close_that_fails_at_first_is_retried_until_the_row_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The close activity runs under its retry policy, so a short outage costs nothing."""
+    job = "closer-retried"
+    await _open_launch(job)
+    flaky = _FlakyStore(failures=2)
+    monkeypatch.setattr(job_launches, "job_launch_store", lambda: flaky)
+    monkeypatch.setattr(settings, "io_retry_initial_seconds", 0.1)
+
+    async def body(client: Client) -> None:
+        with pytest.raises(WorkflowFailureError):
+            await client.execute_workflow(
+                CampaignSynthesisWorkflow.run, id=job, task_queue=settings.background_task_queue
+            )
+
+    await _run(
+        [CampaignSynthesisWorkflow],
+        [_scripted("build_campaign_notes_activity", fail=True)],
+        body,
+    )
+    assert flaky.attempts == 3
+    assert await _state(job) == "failed"
+
+
+async def test_a_finished_report_closes_its_launch_without_relying_on_the_push_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The completion push is best effort; the workflow's own close on success is certain."""
+    from chemclaw.durable import report_workflow
+    from tests.conftest import FakeWriter
+    from tests.test_report_workflow import _FakeRetriever
+
+    job = "closer-report-ok"
+    await _open_launch(job)
+    monkeypatch.setattr(report_workflow, "default_retrievers", lambda: [_FakeRetriever()])
+    monkeypatch.setattr(report_workflow, "default_writer", lambda: FakeWriter())
+    request = ReportRequest(
+        title="t",
+        requested_by="alice",
+        sections=[ReportSection(heading="Yield", query="yield trend", memory_layer="episodic")],
+    )
+
+    async def body(client: Client) -> None:
+        await client.execute_workflow(
+            DevelopmentReportWorkflow.run,
+            request,
+            id=job,
+            task_queue=settings.background_task_queue,
+        )
+
+    await _run(
+        [DevelopmentReportWorkflow, ReportSectionWorkflow],
+        [
+            report_workflow.retrieve_section,
+            report_workflow.record_report_note,
+            report_workflow.propose_report,
+            resolve_fan_out_limit,
+        ],
+        body,
+    )
+    assert await _state(job) == "completed"
+
+
+@pytest.mark.parametrize(
+    ("module", "workflow_class", "request_type"),
+    [
+        ("chemclaw.durable.report_workflow", "DevelopmentReportWorkflow", ReportRequest),
+        (
+            "chemclaw.durable.hypothesis_tournament",
+            "HypothesisTournamentWorkflow",
+            TournamentRequest,
+        ),
+    ],
+)
+async def test_the_two_workflows_with_a_best_effort_success_write_close_on_success(
+    monkeypatch: pytest.MonkeyPatch, module: str, workflow_class: str, request_type: Any
+) -> None:
+    """Their own success write (a push, a run record) can fail without failing the run."""
+    import importlib
+
+    mod = importlib.import_module(module)
+    seen: list[bool] = []
+
+    async def spy(work: Any, *, on_success: bool) -> None:
+        seen.append(on_success)
+        work.close()
+
+    monkeypatch.setattr(mod, "close_launches_on_end", spy)
+    instance = getattr(mod, workflow_class)()
+    sample = (
+        ReportRequest(
+            title="t",
+            requested_by="a",
+            sections=[ReportSection(heading="h", query="q", memory_layer="evidence")],
+        )
+        if request_type is ReportRequest
+        else TournamentRequest(question="q", requested_by="a")
+    )
+    await instance.run(sample)
+    assert seen == [True]

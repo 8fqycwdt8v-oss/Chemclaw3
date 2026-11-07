@@ -11,9 +11,23 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 
-from chemclaw.agent.activity import ActivityReader, SessionFlags, flags_after_reconcile
+from chemclaw.agent.activity import (
+    QUIET_FLAGS,
+    ActivityReader,
+    page_flags,
+    reconcile_open_launches,
+)
 from chemclaw.agent.attachments import (
     AttachmentError,
     AttachmentSummary,
@@ -30,6 +44,7 @@ from chemclaw.agent.session_store import (
     SessionOwnerStore,
     decode_session_cursor,
     encode_session_cursor,
+    owner_permits,
 )
 from chemclaw.api import app as front_door
 from chemclaw.api.auth import Principal
@@ -191,6 +206,7 @@ async def list_sessions(
     request: Request,
     principal: CurrentUser,
     response: Response,
+    background: BackgroundTasks,
     after: str = "",
     project: Annotated[str | None, Query(max_length=PROJECT_ID_MAX_CHARS)] = None,
 ) -> list[SessionSummary]:
@@ -204,10 +220,13 @@ async def list_sessions(
 
     `project` lists instead the conversations the caller filed in that project of theirs, shared
     ones included (`owned` says which); a project that is not theirs is a 404.
+
+    The row flags are read as stored; a run Temporal has ended is closed after the response is sent
+    (the next read shows it), so a slow broker never delays the list.
     """
     owners: SessionOwners | None = state(request).session_owners
     if project is not None:
-        return await _project_sessions(owners, principal, response, project, after)
+        return await _project_sessions(owners, principal, response, background, project, after)
     if owners is None:
         return []
     # Paging needs `page_for_owner`, which only the durable `SessionOwnerStore` has. Every shipped
@@ -223,35 +242,51 @@ async def list_sessions(
             # free.
             last_id, _, last_activity = rows[-1][:3]
             response.headers[_NEXT_CURSOR] = encode_session_cursor(last_activity, last_id)
-        flags = await flags_after_reconcile(
-            principal.oid, front_door.run_state, [row[0] for row in rows]
-        )
+        ids = [row[0] for row in rows]
+        flags = await page_flags(principal.oid, ids)
+        _reconcile_after_response(background, principal, ids)
     elif after:
         raise HTTPException(status_code=422, detail="this session registry cannot resume a listing")
     else:
         rows = await owners.list_for_owner(principal.oid)
         flags = {}
-    quiet = SessionFlags(turn_running=False, jobs_running=0, project_id=None)
+    # The profile is not part of a session's summary (it feeds `GET /plans/pending`), so drop it.
     return [
         SessionSummary(
             session_id=session_id,
             created_at=created_at,
             updated_at=updated_at,
             title=title,
-            turn_running=flags.get(session_id, quiet).turn_running,
-            jobs_running=flags.get(session_id, quiet).jobs_running,
-            project_id=flags.get(session_id, quiet).project_id,
+            turn_running=(row_flags := flags.get(session_id, QUIET_FLAGS)).turn_running,
+            jobs_running=row_flags.jobs_running,
+            project_id=row_flags.project_id,
         )
-        # The profile is not part of a session's summary (it feeds `GET /plans/pending`), so drop
-        # it.
         for session_id, created_at, updated_at, title, _ in rows
     ]
+
+
+def _reconcile_after_response(
+    background: BackgroundTasks, principal: Principal, session_ids: list[str]
+) -> None:
+    """Close the page's launches that Temporal says have ended, once the response has gone out.
+
+    Bounded and never raising (`reconcile_open_launches`); only the next read shows the result.
+    """
+    if session_ids:
+        background.add_task(
+            reconcile_open_launches,
+            ActivityReader(),
+            principal.oid,
+            front_door.run_state,
+            session_ids,
+        )
 
 
 async def _project_sessions(
     owners: SessionOwners | None,
     principal: Principal,
     response: Response,
+    background: BackgroundTasks,
     project: str,
     after: str,
 ) -> list[SessionSummary]:
@@ -276,18 +311,17 @@ async def _project_sessions(
         response.headers[_NEXT_CURSOR] = encode_session_cursor(
             rows[-1].updated_at, rows[-1].session_id
         )
-    flags = await flags_after_reconcile(
-        principal.oid, front_door.run_state, [row.session_id for row in rows]
-    )
-    quiet = SessionFlags(turn_running=False, jobs_running=0, project_id=project)
+    ids = [row.session_id for row in rows]
+    flags = await page_flags(principal.oid, ids)
+    _reconcile_after_response(background, principal, ids)
     return [
         SessionSummary(
             session_id=row.session_id,
             created_at=row.created_at,
             updated_at=row.updated_at,
             title=row.title,
-            turn_running=flags.get(row.session_id, quiet).turn_running,
-            jobs_running=flags.get(row.session_id, quiet).jobs_running,
+            turn_running=flags.get(row.session_id, QUIET_FLAGS).turn_running,
+            jobs_running=flags.get(row.session_id, QUIET_FLAGS).jobs_running,
             project_id=project,
             owned=row.owner == principal.oid,
         )
@@ -320,34 +354,75 @@ async def patch_session(
                 detail="renaming needs a durable session store; this deployment has none",
             )
     store = project_store()
-    if "project_id" in sent and not await store.place(principal.oid, session_id, body.project_id):
-        raise HTTPException(status_code=404, detail="no such project")
+    if "project_id" in sent:
+        if not await store.place(principal.oid, session_id, body.project_id):
+            raise HTTPException(status_code=404, detail="no such project")
+        log_event(
+            logger,
+            "session.filed",
+            "%s filed session %s in project %s",
+            principal.oid or "-",
+            session_id,
+            body.project_id or "(none)",
+            actor=principal.oid,
+            session=session_id,
+            project=body.project_id,
+        )
     if "title" in sent and body.title is not None and isinstance(owners, SessionOwnerStore):
-        await owners.rename(session_id, body.title)
-    return await _summary_of(owners, store, principal, session_id)
+        # The caller is the expected owner, so the statement itself refuses anyone else; an
+        # owner-less dev-mode row (which the gate opened to anyone) is expected to have none.
+        if not await owners.rename(session_id, principal.oid if live.owner else None, body.title):
+            raise HTTPException(status_code=404, detail="no such session")
+        log_event(
+            logger,
+            "session.renamed",
+            "%s renamed session %s",
+            principal.oid or "-",
+            session_id,
+            actor=principal.oid,
+            session=session_id,
+            title_chars=len(body.title),
+        )
+    return await _summary_of(owners, store, principal, session_id, live.owner)
 
 
 async def _summary_of(
-    owners: SessionOwners | None, store: ProjectStore, principal: Principal, session_id: str
+    owners: SessionOwners | None,
+    store: ProjectStore,
+    principal: Principal,
+    session_id: str,
+    live_owner: str | None,
 ) -> SessionSummary:
-    """The session as the caller now sees it, from the durable row where there is one."""
+    """The session as the caller now sees it, from the durable row where there is one.
+
+    404 when the durable store has no such row (deleted meanwhile): there is no summary to invent.
+    Without a durable store only the filing and the live handle's owner are known, so the session's
+    times are unknown and reported as now.
+    """
     placed = (await store.placements(principal.oid, [session_id])).get(session_id)
-    now = datetime.now(UTC)
     if isinstance(owners, SessionOwnerStore):
         found = await owners.summary(session_id)
-        if found is not None:
-            created_at, updated_at, title = found
-            flags = (await ActivityReader().flags(principal.oid, [session_id])).get(session_id)
-            return SessionSummary(
-                session_id=session_id,
-                created_at=created_at,
-                updated_at=updated_at or created_at,
-                title=title,
-                turn_running=flags.turn_running if flags else False,
-                jobs_running=flags.jobs_running if flags else 0,
-                project_id=placed,
-            )
-    return SessionSummary(session_id=session_id, created_at=now, updated_at=now, project_id=placed)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such session")
+        flags = (await page_flags(principal.oid, [session_id])).get(session_id, QUIET_FLAGS)
+        return SessionSummary(
+            session_id=session_id,
+            created_at=found.created_at,
+            updated_at=found.updated_at or found.created_at,
+            title=found.title,
+            turn_running=flags.turn_running,
+            jobs_running=flags.jobs_running,
+            project_id=placed,
+            owned=owner_permits(found.owner, principal.oid),
+        )
+    now = datetime.now(UTC)
+    return SessionSummary(
+        session_id=session_id,
+        created_at=now,
+        updated_at=now,
+        project_id=placed,
+        owned=owner_permits(live_owner, principal.oid),
+    )
 
 
 async def get_messages(

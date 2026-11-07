@@ -9,11 +9,12 @@ untouched), and a cursor resumes it.
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, MutableMapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -716,30 +717,46 @@ async def test_a_quiet_persons_position_follows_the_global_high_water_mark(durab
     assert third >= second
 
 
-async def test_cancelling_a_job_ends_its_launches_as_cancelled(
+async def test_a_cancel_request_closes_nothing_and_the_run_decides_how_it_ends(
     durable: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The operator's cancel is the one close that nothing in the run supplies."""
+    """The cancel is cooperative: until the run ends, its launches are still running.
+
+    A run that ignores the request and completes is `completed`, not `cancelled` for ever; one
+    that honours it is closed as cancelled by its own closer. No frame announces an outcome the
+    run has not reached.
+    """
     await migrated_db_or_skip()
     sid = _sid("act-cancel")
     await _conversation(sid, _ALICE.oid)
     await _launch(f"cancel-{sid}", sid, _ALICE.oid)
-    await _launch(f"other-{sid}", sid, _ALICE.oid)
+    await _launch(f"ignored-{sid}", sid, _ALICE.oid)
+    start = await ActivityReader().tail()
 
     async def cancel_job(job_id: str) -> bool:
-        return job_id.startswith("cancel-")
+        return not job_id.startswith("nope-")
 
     monkeypatch.setattr(front_door, "cancel_job", cancel_job)
     client = _client(_app(), _ALICE)
 
     assert client.delete(f"/jobs/cancel-{sid}").status_code == 202
+    assert client.delete(f"/jobs/ignored-{sid}").status_code == 202
     assert client.delete(f"/jobs/nope-{sid}").status_code == 404, "an unknown job is a 404"
 
     row = (await _sessions_of(client))[sid]
-    assert [j["job_id"] for j in row["jobs_running"]] == [f"other-{sid}"]
-    assert [(j["job_id"], j["state"]) for j in row["jobs_finished"]] == [
-        (f"cancel-{sid}", "cancelled")
-    ]
+    assert sorted(j["job_id"] for j in row["jobs_running"]) == [f"cancel-{sid}", f"ignored-{sid}"]
+    assert row["jobs_finished"] == []
+    told = await _collect(_ALICE.oid, start, polls=1, only=sid)
+    assert [e for e, _, _ in told if e == "job_failed"] == [], "an outcome was announced early"
+
+    # The runs end: one honours the cancel, the other finishes anyway.
+    await PostgresJobLaunchStore().close(f"cancel-{sid}", "cancelled")
+    await PostgresJobLaunchStore().close(f"ignored-{sid}", "completed")
+    row = (await _sessions_of(client))[sid]
+    assert {(j["job_id"], j["state"]) for j in row["jobs_finished"]} == {
+        (f"cancel-{sid}", "cancelled"),
+        (f"ignored-{sid}", "completed"),
+    }
 
 
 # --- who may be told of a question -----------------------------------------------------------
@@ -1163,7 +1180,11 @@ async def test_the_event_stream_finds_a_run_that_ended_unseen_and_says_so(
 async def test_the_conversation_lists_do_not_show_an_ended_run_as_running(
     durable: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`jobs_running` is a bare count, so both lists close what Temporal says ended."""
+    """`jobs_running` is a bare count, so both lists close what Temporal says ended.
+
+    The close runs after the response, so the read that triggered it still shows the stored count
+    and the next one shows the result.
+    """
     await migrated_db_or_skip()
     own, shared = _sid("list-own"), _sid("list-shared")
     await _conversation(own, _ALICE.oid)
@@ -1177,6 +1198,8 @@ async def test_the_conversation_lists_do_not_show_an_ended_run_as_running(
     _temporal_says(monkeypatch, {f"gone-{own}": "failed", f"gone-{shared}": "cancelled"})
     client = _client(_app(), _ALICE)
 
+    client.get("/sessions")
+    client.get("/sessions/shared")
     (mine,) = [r for r in client.get("/sessions").json() if r["session_id"] == own]
     (theirs,) = [r for r in client.get("/sessions/shared").json() if r["session_id"] == shared]
 
@@ -1428,3 +1451,334 @@ def test_the_user_stream_remembers_a_bounded_number_of_questions(
     changes = activity_module.Changes(events, [], 40, 0)
     frames = routes_activity._frames(changes, routes_activity._Position(0, 0), memory)
     assert len(frames) == 40 and len(memory) == 4
+
+
+# --- the list reads degrade, never fail --------------------------------------------------------
+
+
+@pytest.mark.parametrize("which", ["sessions", "shared", "project"])
+async def test_a_list_whose_flags_cannot_be_read_answers_200_with_quiet_rows(
+    durable: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    which: str,
+) -> None:
+    """A pod ahead of its migrations (a missing table) costs the glyphs, not the navigation."""
+    await migrated_db_or_skip()
+    sid = _sid(f"flags-{which}")
+    owner = _BOB.oid if which == "shared" else _ALICE.oid
+    await _conversation(sid, owner)
+    if which == "shared":
+        await SessionMemberStore().add(sid, _ALICE.oid)
+    app = _app()
+    client = _client(app, _ALICE)
+    path, params = "/sessions", {}
+    if which == "shared":
+        path = "/sessions/shared"
+    if which == "project":
+        project = (await projects.PostgresProjectStore().create(_ALICE.oid, "p", "", None)).id
+        await projects.PostgresProjectStore().place(_ALICE.oid, sid, project)
+        params = {"project": project}
+    await _launch(f"running-{sid}", sid, owner)
+    monkeypatch.setattr(
+        activity_module,
+        "_FLAGS",
+        "SELECT 1 FROM a_table_no_migration_made WHERE actor = %s AND session_id = ANY(%s)",
+    )
+    caplog.set_level("ERROR", logger=activity_module.logger.name)
+
+    answer = client.get(path, params=params)
+
+    assert answer.status_code == 200
+    (row,) = [r for r in answer.json() if r["session_id"] == sid]
+    assert (row["turn_running"], row["jobs_running"]) == (False, 0)
+    assert any(
+        "conversation_flags" in r.getMessage() or "flags" in r.getMessage() for r in caplog.records
+    )
+
+
+async def _first_byte_and_end(app: FastAPI, path: str) -> tuple[float, float]:
+    """Seconds until the response body is complete, and until the app has returned entirely."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    sent: list[float] = []
+    delivered = False
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        nonlocal delivered
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            sent.append(loop.time() - started)
+            delivered = True
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(b"host", b"test")],
+        "client": ("127.0.0.1", 1),
+        "server": ("test", 80),
+        "scheme": "http",
+    }
+    await app(scope, receive, send)
+    assert delivered
+    return sent[0], loop.time() - started
+
+
+async def test_a_hung_broker_does_not_hold_the_conversation_list_back(
+    durable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reconcile of a listed page runs after the response, so its timeout is not the list's."""
+    await migrated_db_or_skip()
+    sid = _sid("hang-list")
+    await _conversation(sid, _ALICE.oid)
+    await _launch(f"open-{sid}", sid, _ALICE.oid)
+    await _age(f"open-{sid}")
+
+    async def hangs(job_id: str, run_id: str = "") -> RunOutcome:
+        await asyncio.sleep(60)
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(front_door, "run_state", hangs)
+    monkeypatch.setattr(job_launches, "RECONCILE_TIMEOUT_SECONDS", 1.5)
+    app = _app()
+    app.dependency_overrides[require_principal] = lambda: _ALICE
+
+    answered, finished = await _first_byte_and_end(app, "/sessions")
+
+    assert finished >= 1.4, "the test never exercised the hung status call"
+    assert answered < finished - 1.0, f"the list waited {answered:.2f}s on a hung broker"
+
+
+# --- the snapshot's job list --------------------------------------------------------------------
+
+
+async def test_a_long_running_job_is_not_hidden_behind_newer_finished_ones(
+    durable: None,
+) -> None:
+    """The per-session cap keeps running launches first; only finished rows are cut."""
+    await migrated_db_or_skip()
+    sid = _sid("act-cap-running")
+    await _conversation(sid, _ALICE.oid)
+    await _launch(f"long-{sid}", sid, _ALICE.oid)
+    for n in range(activity_module.SNAPSHOT_MAX_JOBS_PER_SESSION + 5):
+        await _launch(f"quick-{n:02d}-{sid}", sid, _ALICE.oid)
+        await PostgresJobLaunchStore().close(f"quick-{n:02d}-{sid}", "completed")
+
+    row = (await _sessions_of(_client(_app(), _ALICE)))[sid]
+
+    assert [j["job_id"] for j in row["jobs_running"]] == [f"long-{sid}"]
+    assert len(row["jobs_finished"]) == activity_module.SNAPSHOT_MAX_JOBS_PER_SESSION - 1
+
+
+class _Recording:
+    """A connection that remembers the statements it was asked to run, and runs them."""
+
+    def __init__(self, inner: Any, log: list[str]) -> None:
+        self._inner, self._log = inner, log
+
+    async def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        self._log.append(str(query))
+        return await self._inner.execute(query, *args, **kwargs)
+
+
+async def test_every_activity_read_runs_with_the_jit_off(
+    durable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy person's snapshot crosses the JIT threshold; compiling costs more than it saves."""
+    await migrated_db_or_skip()
+    statements: list[str] = []
+    real = ActivityReader._connection
+
+    def recording(self: ActivityReader) -> Any:
+        manager = real(self)
+
+        class _Wrapped:
+            async def __aenter__(self) -> Any:
+                return _Recording(await manager.__aenter__(), statements)
+
+            async def __aexit__(self, *exc: Any) -> Any:
+                return await manager.__aexit__(*exc)
+
+        return _Wrapped()
+
+    monkeypatch.setattr(ActivityReader, "_connection", recording)
+    reader = ActivityReader()
+    since = datetime.now(UTC) - timedelta(hours=1)
+
+    reads = {
+        "snapshot": reader.snapshot(_ALICE.oid, [], since),
+        "flags": reader.flags(_ALICE.oid, ["x"]),
+        "open_runs": reader.open_runs(_ALICE.oid),
+        "tail": reader.tail(),
+        "changes": reader.changes(_ALICE.oid, [], 0, 0),
+        "open_at_tail": reader.open_at_tail(_ALICE.oid, []),
+    }
+    for name, read in reads.items():
+        statements.clear()
+        await read
+        assert statements and statements[0] == "SET LOCAL jit = off", name
+
+
+async def test_the_settings_take_effect_in_the_transaction_the_read_runs_in(
+    durable: None,
+) -> None:
+    """A `SET LOCAL` outside a transaction would be sent and silently do nothing."""
+    await migrated_db_or_skip()
+    reader = ActivityReader()
+    async with reader._read() as conn:
+        assert (await (await conn.execute("SHOW jit")).fetchone()) == ("off",)
+    async with reader._read(repeatable=True) as conn:
+        assert (await (await conn.execute("SHOW transaction_isolation")).fetchone()) == (
+            "repeatable read",
+        )
+        assert (await (await conn.execute("SHOW jit")).fetchone()) == ("off",)
+
+
+async def test_a_new_stream_reads_its_start_under_one_snapshot(
+    durable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tail and the rows it accounts for come from one repeatable-read transaction."""
+    await migrated_db_or_skip()
+    statements: list[str] = []
+    real = ActivityReader._connection
+
+    def recording(self: ActivityReader) -> Any:
+        manager = real(self)
+
+        class _Wrapped:
+            async def __aenter__(self) -> Any:
+                return _Recording(await manager.__aenter__(), statements)
+
+            async def __aexit__(self, *exc: Any) -> Any:
+                return await manager.__aexit__(*exc)
+
+        return _Wrapped()
+
+    monkeypatch.setattr(ActivityReader, "_connection", recording)
+    await ActivityReader().open_at_tail(_ALICE.oid, [])
+    assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" in statements
+    assert statements.index("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ") < min(
+        i for i, s in enumerate(statements) if "max(id)" in s
+    )
+
+
+async def test_a_row_that_commits_after_the_streams_snapshot_is_news_even_below_the_tail(
+    durable: None,
+) -> None:
+    """A launch seq is taken before its row commits: one below the tail can appear afterwards."""
+    await migrated_db_or_skip()
+    sid = _sid("ev-open-race")
+    await _conversation(sid, _ALICE.oid)
+    stream = user_event_frames(
+        _ALICE.oid, [], None, reader=ActivityReader(), poll_seconds=0, max_polls=4
+    )
+    async with (
+        db.connection(settings.postgres_dsn) as slow,
+        db.connection(settings.postgres_dsn) as fast,
+    ):
+        await _insert_launch_uncommitted(slow, f"slow-{sid}", sid)
+        await _insert_launch_uncommitted(fast, f"fast-{sid}", sid)
+        await fast.commit()
+        ready = await anext(stream)
+        assert ready["event"] == "stream_ready"
+        await slow.commit()
+        arrived = await _next_of(stream, sid)
+    assert arrived["job_id"] == f"slow-{sid}", "the late commit was counted as already seen"
+
+
+# --- the stream's lifetime and its failures ----------------------------------------------------
+
+
+async def test_a_user_stream_ends_at_its_age_cap_and_the_reconnect_is_a_new_request(
+    durable: None,
+) -> None:
+    """The identity was read once at connect; past the cap the stream stops so it is read again."""
+    await migrated_db_or_skip()
+    ticks = iter([0.0, 899.0, 901.0])
+    stream = user_event_frames(
+        _ALICE.oid,
+        [],
+        None,
+        reader=ActivityReader(),
+        poll_seconds=0,
+        max_seconds=900.0,
+        clock=lambda: next(ticks),
+    )
+    events = []
+    with pytest.raises(routes_activity.StreamIdentityExpired):
+        async for frame in stream:
+            events.append(frame["event"])
+    assert events == ["stream_ready"], "the stream ran a poll past the cap"
+    assert next(ticks, None) is None, "the cap was not checked once per poll"
+
+
+def test_the_stream_lifetime_cap_is_a_quarter_hour() -> None:
+    assert routes_activity.USER_STREAM_MAX_SECONDS == 15 * 60
+
+
+async def _drain(frames: AsyncIterator[dict[str, str]]) -> list[dict[str, Any]]:
+    return [json.loads(f["data"]) async for f in routes_activity.guarded_frames(frames, "cid-1")]
+
+
+async def _raising(exc: BaseException) -> AsyncIterator[dict[str, str]]:
+    yield {"event": "stream_ready", "data": json.dumps({"type": "stream_ready"})}
+    raise exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "code", "retryable"),
+    [
+        (routes_activity.StreamIdentityExpired(), "stream_lagged", True),
+        (ConnectionError("pool gone"), "storage_unavailable", True),
+        (TimeoutError("slow"), "storage_unavailable", True),
+        (psycopg.errors.UndefinedTable("no table"), "storage_unavailable", True),
+        (psycopg.OperationalError("connection lost"), "storage_unavailable", True),
+        (psycopg.errors.QueryCanceled("statement timeout"), "storage_unavailable", True),
+        (psycopg.errors.DataError("a row this build cannot read"), "internal", False),
+        (psycopg.errors.IntegrityError("duplicate"), "internal", False),
+        (ValueError("a row this build cannot read"), "internal", False),
+        (KeyError("payload"), "internal", False),
+    ],
+)
+async def test_a_stream_failure_is_retryable_only_when_a_retry_could_help(
+    exc: BaseException, code: str, retryable: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A deterministic bad row must not become an endless reconnect loop."""
+    caplog.set_level("ERROR", logger=routes_activity.logger.name)
+    frames = await _drain(_raising(exc))
+    error = frames[-1]
+    assert (error["code"], error["retryable"], error["correlation_id"]) == (
+        code,
+        retryable,
+        "cid-1",
+    )
+    logged_as_error = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert bool(logged_as_error) == (code == "internal")
+
+
+# --- the indexes the reads rely on -------------------------------------------------------------
+
+
+async def test_the_activity_read_indexes_exist() -> None:
+    await migrated_db_or_skip()
+    async with db.connection(settings.postgres_dsn) as conn:
+        cursor = await conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND indexname = ANY(%s)",
+            (
+                [
+                    "job_launches_running_idx",
+                    "job_launches_actor_ended_idx",
+                    "pending_requests_waiting_session_idx",
+                ],
+            ),
+        )
+        found = {row[0] for row in await cursor.fetchall()}
+    assert len(found) == 3, found

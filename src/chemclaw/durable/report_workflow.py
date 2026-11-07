@@ -366,10 +366,10 @@ class DevelopmentReportWorkflow:
     async def run(self, request: ReportRequest) -> ConnectorJobResult:
         """Draft the report; a failure or cancel also ends the launches that asked for it.
 
-        A success is closed by the completion pushed to the asking session, so only the other ends
-        close here.
+        The completion pushed to the asking session closes the launches too, but that write is best
+        effort; closing again on success is idempotent and leaves nothing open.
         """
-        return await close_launches_on_end(self._draft(request), on_success=False)
+        return await close_launches_on_end(self._draft(request), on_success=True)
 
     async def _draft(self, request: ReportRequest) -> ConnectorJobResult:
         """Fan each section out to a child workflow, then record the assembled draft note.

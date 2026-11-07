@@ -62,19 +62,21 @@ class Unset:
 UNSET = Unset()
 
 _COLUMNS = "p.id, p.owner, p.name, p.color, p.position, p.created_at, p.archived_at"
-# The count rides along so a sidebar needs no second request. It counts what `_SESSIONS_IN` would
-# list: a filing whose conversation the person still owns or belongs to, and that has been spoken
-# in. A filing outlives a removed membership (it is the person's own row), so counting rows alone
-# would count conversations they can no longer open.
+# The count rides along so a sidebar needs no second request. One grouped read of the owner's
+# placements (by the primary key) joins every project of theirs, rather than a
+# count per project row. It counts what `_SESSIONS_IN` would list: a filing whose conversation the
+# person still owns or belongs to, and that has been spoken in. A filing outlives a removed
+# membership (it is the person's own row), so counting rows alone would count conversations they
+# can no longer open.
 _SELECT = (
-    f"SELECT {_COLUMNS}, "
-    "(SELECT count(*) FROM session_placement s "
+    f"SELECT {_COLUMNS}, COALESCE(c.n, 0) FROM projects p "
+    "LEFT JOIN (SELECT s.project_id, count(*) AS n FROM session_placement s "
     " JOIN session_owners o ON o.session_id = s.session_id "
-    " WHERE s.actor = p.owner AND s.project_id = p.id AND o.updated_at IS NOT NULL "
+    " WHERE s.actor = %(owner)s AND o.updated_at IS NOT NULL "
     "   AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id = o.session_id) "
-    "   AND (o.owner = p.owner OR EXISTS (SELECT 1 FROM session_members mm "
-    "        WHERE mm.session_id = o.session_id AND mm.actor = p.owner))) "
-    "FROM projects p"
+    "   AND (o.owner = %(owner)s OR EXISTS (SELECT 1 FROM session_members mm "
+    "        WHERE mm.session_id = o.session_id AND mm.actor = %(owner)s)) "
+    " GROUP BY s.project_id) c ON c.project_id = p.id"
 )
 # The cap is checked by the insert's own WHERE. That alone does not serialise two creates (each
 # statement counts the rows committed when it began), so `create` takes a per-owner advisory lock
@@ -89,10 +91,10 @@ _CREATE = (
     "RETURNING id, owner, name, color, position, created_at, archived_at"
 )  # fmt: skip
 _LIST = (
-    f"{_SELECT} WHERE p.owner = %s AND (%s OR p.archived_at IS NULL) "
+    f"{_SELECT} WHERE p.owner = %(owner)s AND (%(archived)s OR p.archived_at IS NULL) "
     "ORDER BY p.position, p.created_at, p.id"
 )
-_GET = f"{_SELECT} WHERE p.owner = %s AND p.id = %s"
+_GET = f"{_SELECT} WHERE p.owner = %(owner)s AND p.id = %(id)s"
 _DELETE = "DELETE FROM projects WHERE owner = %s AND id = %s"
 # The foreign key refuses a project that is not the actor's; the SELECT form lets the statement
 # report "no such project" as no row rather than as an integrity error. Re-filing a conversation
@@ -226,13 +228,13 @@ class PostgresProjectStore:
     async def for_owner(self, owner: str, *, include_archived: bool) -> list[Project]:
         """`owner`'s projects, by position then age."""
         async with self._connection() as conn:
-            cursor = await conn.execute(_LIST, (owner, include_archived))
+            cursor = await conn.execute(_LIST, {"owner": owner, "archived": include_archived})
             return [Project(*row) for row in await cursor.fetchall()]
 
     async def get(self, owner: str, project_id: str) -> Project | None:
         """One of `owner`'s projects."""
         async with self._connection() as conn:
-            cursor = await conn.execute(_GET, (owner, project_id))
+            cursor = await conn.execute(_GET, {"owner": owner, "id": project_id})
             row = await cursor.fetchone()
         return Project(*row) if row else None
 

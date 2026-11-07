@@ -43,33 +43,83 @@ runner's claim are unchanged and still destructive.
 `job_launches` is written where a launch is announced to the turn (`register_launch`, beside each
 `record_job_started`) and closed by whichever ends the run: the run's record
 (`durable/job_record.record_job`), the job's push-back (`session_events.record_session_event`), the
-workflow's own failure and cancel paths (`durable/launch_close.py`, for the workflows that write
-neither), or the operator's cancel (`DELETE /jobs/{id}`). A run that none of them sees end (terminate,
+workflow's own end (`durable/launch_close.py`: a failure or cancel always, a success for the
+workflows whose own success write is best effort). The closing activity raises when the database
+cannot be written, so Temporal's retry policy repeats it; the writers whose job has already finished
+(`record_job`, the push-back) swallow, count and leave the row to the reconcile. A run that none of them sees end (terminate,
 timeout, a lost worker) is reconciled against Temporal by a **status-only** read of its description
 (`durable_tools.run_state`: never the result, never decoded), for the caller's own open rows older
-than two minutes: on `GET /activity`, every tenth poll of `GET /events`, and the conversation lists.
-`unknown` means Temporal has no history of the id and there is no job record either.
+than two minutes: on `GET /activity` before it answers, every tenth poll of `GET /events`, and the
+conversation lists *after* their response is sent (the next read shows it). `unknown` means Temporal
+has no history of the id, there is no job record, and the namespace itself answers: a namespace that
+does not exist also answers `NOT_FOUND` to a workflow lookup, and that is an outage
+(`SubsystemUnavailableError`, rows left open), not a verdict on every open run.
+
+**The registry follows the database, not the session-store kind.** `job_launch_store()` is the
+Postgres registry wherever a session-store DSN (`session_store_dsn`, else `postgres_dsn`) is
+configured, as the push-back writer's choice is. A worker keeps `CHEMCLAW_SESSION_STORE=memory` (the
+shipped default) while its push-backs and job records already go to Postgres; keyed on the kind it
+would never close a row. `NoLaunchStore` is only for a process with no database to name. The
+alternative, counting a degraded metric whenever a worker holds `NoLaunchStore`, leaves the
+registry blind exactly where the closers run.
 
 **A row stands for one run.** `run_id` (migration 139) is Temporal's run id; every closer names the run
 it knows (an activity of the job's own workflow reads it from its context, the reconcile from the
 row), so a late close of an earlier run cannot end a relaunch, and a relaunch behind a row nothing
-closed is a new start (new `seq`, so the stream announces it). A close that names no run (the
-operator's cancel) and a row that never learned its run fall back to ending every open row of the job.
+closed is a new start (new `seq`, so the stream announces it). A close that names no run (a
+push-back written outside the run's own activities) and a row that never learned its run fall back
+to ending every open row of the job.
+
+**The operator's cancel (`DELETE /jobs/{id}`) closes nothing.** It is cooperative: a run may honour it
+(its own closer ends the launches as `cancelled`), ignore it and finish (`completed`), or fail first.
+Closing the rows at the request would leave a run that finishes anyway marked `cancelled` for ever,
+and announce an outcome that has not happened. Until the run ends, its launches read as running.
 
 **Registering is insert-then-probe**, not "start the run, then write the row": the run's status is read
-once after the insert and a run already over is closed on the spot. Options for the race (a job that
+once after the insert and a run already over is closed on the spot. A rejoined handle does not know
+its run, so its row is written with none and the run the probe returns is recorded afterwards
+(without a second start frame); asking Temporal before the insert would hold the tool call for a
+probe's timeout. Options for the race (a job that
 finishes before its row exists, so its closers find nothing): (a) insert before `start_workflow` and
 delete the row if the start is refused, which leaves rows for runs that never started when the process
 dies between the two and knows no run id; (b) the probe, which costs one Temporal `describe` per
 launch and leaves only the instant between a run's last write and its terminal status, which the
 reconcile closes. (b) was chosen.
 
-**Client contract.** Frames are at-least-once; a client deduplicates by `job_id` + `type` for job
-frames, `request_id` (+ `state`) for `awaiting_answer`, and the exhibit id + revision for `exhibit`. A
-resumed stream clamps each cursor counter into `[tail - 10 x lookback, tail]` and the first frame,
+**Client contract.** Frames are at-least-once; a client deduplicates by the row a frame stands for,
+which is in its SSE `id:` (`<event id>-<launch seq>`): a job frame by `job_id` + `session_id` + the
+`seq` half (a relaunch and a second start are different rows and must both be shown, as must a
+question asked again), an `awaiting_answer` or `exhibit` frame by the event-id half. Neither
+`job_id` + `type` nor `request_id` alone is a row identity. A resumed stream clamps each cursor counter into `[tail - 10 x lookback, tail]` and the first frame,
 `stream_ready`, carries the position actually used: **when its `cursor` differs from the one sent, re-read
 `GET /activity`** (the cursor was from the future, or older than the readable range). A question's frame
 goes only to people who could answer it, by the rule `GET /activity` counts with.
+
+**A new connection reads its start under one snapshot.** The tail and the rows already visible up to
+it are read in one repeatable-read transaction (`ActivityReader.open_at_tail`), so a row whose
+counter value was taken before the tail but that commits after it is not counted as seen and is
+delivered by the next poll (it is inside the lookback). Documenting the loss instead was the other
+option; this costs one `SET TRANSACTION` on the first read only.
+
+**The stream's identity is renewed.** The caller's principal and roles are read once, when the
+stream opens, and `Principal` carries no token expiry. The stream therefore ends after
+`USER_STREAM_MAX_SECONDS` (15 minutes) with a retryable `error` frame (`stream_lagged`: reopen the
+view), and the reconnect with `Last-Event-ID` runs authentication again; a person removed from a
+role or whose token was revoked is cut off within that time. Membership in a conversation was
+already evaluated per poll. The per-conversation stream is unchanged.
+
+**What fails how.** A database or broker fault ends the stream with `storage_unavailable`
+(`retryable: true`, counted as an outage); any other exception is logged with its trace and ends it
+with `internal` (`retryable: false`), so a row this build cannot read does not become an endless
+reconnect loop.
+
+**Reads.** The conversation lists read their running flags in a statement of their own and answer
+with quiet flags (counted as `conversation_flags`) when it fails, so a pod ahead of its migrations or
+a statement timeout costs the glyphs, not the navigation. Every activity read runs with `jit = off`
+in its transaction: the snapshot's planner cost for a busy person crosses the threshold that turns
+the JIT on, and compiling costs more than the statement. A session's job list in the snapshot takes
+running launches before finished ones, so a long run is never hidden behind newer finished ones.
+Migration 141 adds the three indexes these statements use.
 
 **What a frame carries.** A completed launch's `summary` is the payload the conversation's own
 push-back carried (`session_events`, kind `job_completed`, newest row for that conversation and job;
@@ -111,11 +161,12 @@ must check the marker first: the cap clears when the caller closes one of its ow
   tenth poll that asks Temporal about at most five runs, each at most once a minute.
 - A launch committed more than the lookback behind a later one is missed by the stream and found by
   `GET /activity`, which is why a client re-reads it after any gap.
-- Reconcile on the read routes is per process: `_CHECKED` (a bounded LRU) lets each process ask
-  Temporal about a run at most once a minute, so N replicas ask up to N times per run per minute, each
-  pass at most five runs and one timeout (3 s) wide. It never fails the read: a Temporal outage, a
-  hung broker or an unreadable open-runs query is logged and the list or snapshot is answered as the
-  tables say (a run Temporal ended is then shown running until the next successful pass).
+- Reconcile on the read routes is per process: `_CHECKED` (a bounded LRU of `CHECKED_RUNS_MAX`) lets
+  each process ask Temporal about a run at most once a minute, so N replicas ask up to N times per run
+  per minute, each pass at most five runs and one timeout (3 s) wide. It never fails the read: a
+  Temporal outage, a hung broker or an unreadable open-runs query is logged and the list or snapshot is
+  answered as the tables say (a run Temporal ended is then shown running until the next successful
+  pass). Only `GET /activity` waits for the pass; the lists answer first.
 - The two counters are global sequences. Under row-level security the tail a stream starts from, the
   `stream_ready` cursor and every frame `id:` are the newest values *the tenant can see*, never
   another tenant's. A gap between two of a tenant's own values still reflects that something was
@@ -126,6 +177,7 @@ must check the marker first: the cap clears when the caller closes one of its ow
   question's reported state is an LRU of `AWAITING_REPORTED_MAX`; forgetting a question costs one
   repeated frame.
 - Tests: `tests/test_activity.py` (non-destructive read, consumed rows readable, cursor resume and
-  clamping, stragglers, isolation, membership per poll), `tests/test_job_launches.py` (run identity,
-  closers, reconcile), `tests/test_launch_sites.py` (each launch site), `tests/test_launch_closers.py`
-  (the workflows' own ends), `tests/test_tenancy_leak.py` (the stream read as each tenant).
+  clamping, stragglers, the start snapshot, stream lifetime and failures, isolation, membership per
+  poll), `tests/test_job_launches.py` (run identity, closers, reconcile), `tests/test_launch_sites.py`
+  (each launch site), `tests/test_launch_closers.py` (the workflows' own ends and the retried
+  close), `tests/test_tenancy_leak.py` (the stream read as each tenant, and the route over HTTP).

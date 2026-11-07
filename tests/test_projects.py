@@ -13,7 +13,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 
@@ -31,6 +31,7 @@ from chemclaw.agent.session_store import (
 )
 from chemclaw.api.app import create_app
 from chemclaw.api.auth import Principal, require_principal
+from chemclaw.api.schemas import ProjectIn, SessionPatchIn
 from chemclaw.core import db
 from chemclaw.core.config import settings
 from tests.pg import migrated_db_or_skip
@@ -772,3 +773,183 @@ async def test_the_count_is_what_the_listing_shows_not_every_filing_row(durable:
     assert (_BOB.oid, project) in await _placements(shared), "the stale filing is the premise"
     assert bob.get("/sessions", params={"project": project}).json() == []
     assert _count(bob, project) == 0
+
+
+# --- names ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Lab \U0001f9d1‍\U0001f52c",  # a ZWJ emoji sequence
+        "می‌خواهم",  # Persian, ZWNJ inside the word
+        "اردو‌نام",  # Urdu
+        "क्‍ष",  # Devanagari with ZWJ
+        "A‏B‎",  # right/left marks
+        "Café – résumé",
+    ],
+)
+def test_real_scripts_and_emoji_with_joiners_are_valid_names(name: str) -> None:
+    assert ProjectIn(name=name).name == name
+    assert SessionPatchIn(title=name).title == name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a\x07b",
+        "a\u0000b",
+        "a\ud800b",
+        "ab",
+        "a͸b",  # unassigned
+        "‮txt.exe",  # right-to-left override
+        "a‪b‬",
+        "a⁦b⁩",
+        "⠀",  # braille blank
+        "ㅤㅤ",  # hangul filler
+        "​‍",  # only zero-width characters
+        "́",  # a lone combining mark
+    ],
+)
+def test_control_direction_override_and_blank_looking_names_are_refused(name: str) -> None:
+    with pytest.raises(ValueError):
+        ProjectIn(name=name)
+    with pytest.raises(ValueError):
+        SessionPatchIn(title=name)
+
+
+# --- the summary a PATCH returns ---------------------------------------------------------------
+
+
+async def test_a_members_patch_says_it_is_not_theirs_and_a_vanished_row_is_a_404(
+    durable: None,
+) -> None:
+    """`owned` comes from the stored owner; there is no summary to invent for a deleted row."""
+    await migrated_db_or_skip()
+    sid = f"prj-owned-{_RUN}"
+    await _conversation(sid, _ALICE.oid)
+    app = _durable_app()
+    alice, bob = _client(app, _ALICE), _client(app, _BOB)
+    assert alice.put(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 204
+    mine = bob.post("/projects", json={"name": "b"}).json()["id"]
+
+    as_member = bob.patch(f"/sessions/{sid}", json={"project_id": mine})
+    as_owner = alice.patch(f"/sessions/{sid}", json={"project_id": None})
+    assert as_member.status_code == 200 and as_member.json()["owned"] is False
+    assert as_owner.status_code == 200 and as_owner.json()["owned"] is True
+
+    async with db.connection(settings.postgres_dsn) as conn:
+        await conn.execute("DELETE FROM session_owners WHERE session_id = %s", (sid,))
+        await conn.commit()
+    from chemclaw.api.routes import sessions as routes_sessions
+
+    with pytest.raises(HTTPException) as gone:
+        await routes_sessions._summary_of(
+            SessionOwnerStore(), projects.project_store(), _BOB, sid, _ALICE.oid
+        )
+    assert gone.value.status_code == 404
+
+
+async def test_a_rename_is_the_owners_in_the_statement_itself(durable: None) -> None:
+    """Even a caller that forgot the gate cannot rename another person's conversation."""
+    await migrated_db_or_skip()
+    sid = f"prj-rename-sql-{_RUN}"
+    await _conversation(sid, _ALICE.oid)
+    store = SessionOwnerStore()
+    assert await store.rename(sid, _BOB.oid, "taken") is False
+    assert (await store.summary(sid)).title is None  # type: ignore[union-attr]
+    assert await store.rename(sid, _ALICE.oid, "mine") is True
+    assert (await store.summary(sid)).title == "mine"  # type: ignore[union-attr]
+
+
+# --- the audit trail of writes -----------------------------------------------------------------
+
+
+async def test_project_session_and_filing_writes_leave_an_audit_line(
+    durable: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Who did what to which object, for every write a person can make to their own structure."""
+    await migrated_db_or_skip()
+    sid = f"prj-audit-{_RUN}"
+    await _conversation(sid, _ALICE.oid)
+    alice = _client(_durable_app(), _ALICE)
+    caplog.set_level("INFO")
+
+    project = alice.post("/projects", json={"name": "audited"}).json()["id"]
+    alice.patch(f"/projects/{project}", json={"name": "renamed", "color": "teal"})
+    alice.patch(f"/sessions/{sid}", json={"project_id": project, "title": "named"})
+    alice.delete(f"/projects/{project}")
+
+    events = {
+        getattr(r, "event", None): r
+        for r in caplog.records
+        if getattr(r, "event", "").startswith(("project.", "session."))
+    }
+    assert set(events) >= {
+        "project.created",
+        "project.updated",
+        "session.filed",
+        "session.renamed",
+        "project.deleted",
+    }
+    assert events["project.updated"].fields == ["color", "name"]  # type: ignore[attr-defined]
+    for record in events.values():
+        assert getattr(record, "actor", None) == _ALICE.oid
+
+
+# --- removing a member --------------------------------------------------------------------------
+
+
+async def test_a_failure_while_unfiling_leaves_the_member_a_member(
+    durable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filing goes first: if that step fails, nobody is left removed with a stale filing."""
+    await migrated_db_or_skip()
+    sid = f"prj-order-{_RUN}"
+    await _conversation(sid, _ALICE.oid)
+    app = _durable_app()
+    alice = _client(app, _ALICE)
+    alice.put(f"/sessions/{sid}/members/{_BOB.oid}")
+
+    async def failing(self: Any, *args: Any) -> bool:
+        raise ConnectionError("the database dropped")
+
+    real_place = PostgresProjectStore.place
+    monkeypatch.setattr(PostgresProjectStore, "place", failing)
+    assert alice.delete(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 503
+
+    members = await session_member_store().members(sid)
+    assert [m.actor for m in members] == [_BOB.oid]
+    monkeypatch.setattr(PostgresProjectStore, "place", real_place)
+    assert alice.delete(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 204
+    assert alice.delete(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 404
+
+
+async def test_the_statement_refuses_a_members_rename_even_if_the_route_skipped_its_gate(
+    durable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route hands the statement the caller, not the stored owner, so it is a real check."""
+    await migrated_db_or_skip()
+    from chemclaw.api.routes import sessions as routes_sessions
+
+    sid = f"prj-gate-{_RUN}"
+    await _conversation(sid, _ALICE.oid)
+    app = _durable_app()
+    alice, bob = _client(app, _ALICE), _client(app, _BOB)
+    assert alice.put(f"/sessions/{sid}/members/{_BOB.oid}").status_code == 204
+    monkeypatch.setattr(routes_sessions, "require_owner", lambda *args, **kwargs: None)
+
+    assert bob.patch(f"/sessions/{sid}", json={"title": "hijack"}).status_code == 404
+    assert (await SessionOwnerStore().summary(sid)).title is None  # type: ignore[union-attr]
+
+
+def test_an_in_process_members_patch_does_not_claim_the_conversation(in_process: None) -> None:
+    """`owned` is the caller's relation to the conversation on the in-process store too."""
+    app = _memory_app()
+    alice, bob = _client(app, _ALICE), _client(app, _BOB)
+    sid = alice.post("/sessions").json()["session_id"]
+    alice.put(f"/sessions/{sid}/members/{_BOB.oid}")
+    mine = bob.post("/projects", json={"name": "b"}).json()["id"]
+
+    assert bob.patch(f"/sessions/{sid}", json={"project_id": mine}).json()["owned"] is False
+    assert alice.patch(f"/sessions/{sid}", json={"project_id": None}).json()["owned"] is True

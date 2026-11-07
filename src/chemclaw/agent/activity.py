@@ -14,13 +14,15 @@ Two readers over the same tables, for the two ways a surface asks:
 Every read joins through `session_owners`/`session_members` for the caller, so a person sees
 sessions that are theirs and nothing else (`session_turns` and `job_launches` carry no person to
 filter by on their own). `reconcile_open_launches` is the one write here: it closes launches whose
-run Temporal reports ended, for the reads that list them. Postgres-backed; a deployment with the
+run Temporal reports ended, for the reads that list them. Every read runs with the JIT off: the
+snapshot's planner cost for a busy person crosses the threshold that turns it on, and compiling
+costs more than the statement. Postgres-backed; a deployment with the
 in-process store has no conversation list to read and gets none (`GET /sessions` answers the same).
 """
 
 import logging
-from collections.abc import Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -34,6 +36,7 @@ from chemclaw.agent.job_launches import (
     reconcile,
 )
 from chemclaw.agent.session_store import _session_connection, _session_dsn
+from chemclaw.core.metrics_bridge import degraded
 from chemclaw.durable.awaiting import AWAITING_KIND
 
 logger = logging.getLogger(__name__)
@@ -107,6 +110,10 @@ class SessionFlags(NamedTuple):
     project_id: str | None
 
 
+#: A row's flags when none could be read for it: no turn, no job, not filed.
+QUIET_FLAGS = SessionFlags(turn_running=False, jobs_running=0, project_id=None)
+
+
 class LaunchChange(NamedTuple):
     """A launch whose state moved, joined to the finished job's record where there is one."""
 
@@ -169,7 +176,8 @@ _MINE_IDS = (
 # the `sender` and `actor` indexes). The outer WHERE keeps only a session with something to say.
 # `session_turns` has no tenant column and names no person, so it is reached only through `cand`.
 # Open questions follow `routes/pending._may_answer`: unrouted, or routed to one of the caller's
-# names, and never the caller's own approval request.
+# names, and never the caller's own approval request. A session's job cap takes running launches
+# first, so a long run is never hidden behind newer finished ones.
 _SNAPSHOT = f"""
 WITH mine AS ({_MINE}),
 recent AS (
@@ -203,7 +211,8 @@ detail AS (
                     ORDER BY j.started_at DESC)
                     FROM (SELECT * FROM job_launches x WHERE x.session_id = c.session_id
                              AND (x.state = 'running' OR x.ended_at >= %(since)s)
-                           ORDER BY x.started_at DESC LIMIT %(jobs)s) j), '[]'::json) AS jobs,
+                           ORDER BY (x.state = 'running') DESC, x.started_at DESC
+                           LIMIT %(jobs)s) j), '[]'::json) AS jobs,
         (SELECT count(*) FROM pending_requests r
           WHERE r.session_id = c.session_id AND r.state = 'waiting'
             AND (r.asked_of = '' OR r.asked_of = ANY(%(routes)s))
@@ -233,14 +242,20 @@ FROM unnest(%s::text[]) AS s(session_id)
 # unrouted, or routed to one of the caller's names, and never the caller's own approval request.
 # No condition on the request's state: it moving to answered or expired is news to anyone who could
 # have answered it. A question whose row is gone is not shown to anyone.
+# The question is looked up per event row by its primary key (a lateral probe that runs only for the
+# `awaiting` kind), so the plan cannot turn into a scan of `pending_requests` when the planner's
+# statistics are stale.
 _EVENTS_AFTER = f"""
 SELECT e.id, e.session_id, e.kind, e.payload FROM session_events e
+LEFT JOIN LATERAL (
+    SELECT 1 AS answerable FROM pending_requests r
+     WHERE e.kind = %(awaiting)s AND r.request_id = e.payload->>'request_id'
+       AND (r.asked_of = '' OR r.asked_of = ANY(%(routes)s))
+       AND NOT (r.kind = 'approval' AND r.requested_by = %(actor)s)
+     LIMIT 1) q ON true
 WHERE e.id > %(after)s AND e.id <= %(high)s AND e.kind = ANY(%(kinds)s)
   AND e.session_id IN ({_MINE_IDS})
-  AND (e.kind <> %(awaiting)s OR EXISTS (
-        SELECT 1 FROM pending_requests r WHERE r.request_id = e.payload->>'request_id'
-          AND (r.asked_of = '' OR r.asked_of = ANY(%(routes)s))
-          AND NOT (r.kind = 'approval' AND r.requested_by = %(actor)s)))
+  AND (e.kind <> %(awaiting)s OR q.answerable IS NOT NULL)
 ORDER BY e.id LIMIT %(limit)s
 """
 # `job_records` is joined by the job id for the outcome's words; absent for a run whose record was
@@ -271,6 +286,8 @@ WHERE l.state = 'running' AND l.started_at < now() - make_interval(secs => %(gra
   AND (%(sessions)s::text[] IS NULL OR l.session_id = ANY(%(sessions)s))
 GROUP BY l.job_id, l.run_id ORDER BY min(l.started_at) LIMIT %(limit)s
 """
+_JIT_OFF = "SET LOCAL jit = off"
+_REPEATABLE_READ = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
 _TAIL = (
     "SELECT (SELECT COALESCE(max(id), 0) FROM session_events), "
     "(SELECT COALESCE(max(seq), 0) FROM job_launches)"
@@ -316,6 +333,17 @@ class ActivityReader:
         """Borrow a connection on this reader's database."""
         return _session_connection(self._dsn)
 
+    @asynccontextmanager
+    async def _read(
+        self, *, repeatable: bool = False
+    ) -> AsyncIterator[psycopg.AsyncConnection[TupleRow]]:
+        """A connection with the JIT off for its transaction, and one snapshot when asked."""
+        async with self._connection() as conn:
+            await conn.execute(_JIT_OFF)
+            if repeatable:
+                await conn.execute(_REPEATABLE_READ)
+            yield conn
+
     async def snapshot(
         self, actor: str, routes: Sequence[str], since: datetime
     ) -> list[SessionActivity]:
@@ -327,7 +355,7 @@ class ActivityReader:
             "cap": SNAPSHOT_MAX_SESSIONS,
             "jobs": SNAPSHOT_MAX_JOBS_PER_SESSION,
         }
-        async with self._connection() as conn:
+        async with self._read() as conn:
             cursor = await conn.execute(_SNAPSHOT, params)
             rows = await cursor.fetchall()
         return [
@@ -348,7 +376,7 @@ class ActivityReader:
         """Each of `session_ids`' turn, running-job count and the caller's own project."""
         if not session_ids:
             return {}
-        async with self._connection() as conn:
+        async with self._read() as conn:
             cursor = await conn.execute(_FLAGS, (actor, list(session_ids)))
             return {
                 str(row[0]): SessionFlags(bool(row[1]), int(row[2]), row[3])
@@ -359,7 +387,7 @@ class ActivityReader:
         self, actor: str, session_ids: Sequence[str] | None = None
     ) -> list[OpenRun]:
         """Runs the caller's conversations (or just `session_ids`) have held open past the grace."""
-        async with self._connection() as conn:
+        async with self._read() as conn:
             cursor = await conn.execute(
                 _OPEN_RUNS,
                 {
@@ -373,10 +401,31 @@ class ActivityReader:
 
     async def tail(self) -> tuple[int, int]:
         """`(newest session_events id, newest job_launches seq)`: where a fresh stream starts."""
-        async with self._connection() as conn:
-            cursor = await conn.execute(_TAIL)
-            row = await cursor.fetchone()
+        async with self._read() as conn:
+            return await self._tail_on(conn)
+
+    @staticmethod
+    async def _tail_on(conn: psycopg.AsyncConnection[TupleRow]) -> tuple[int, int]:
+        """The tail, read on `conn`."""
+        row = await (await conn.execute(_TAIL)).fetchone()
         return (int(row[0]), int(row[1])) if row else (0, 0)
+
+    async def open_at_tail(
+        self, actor: str, routes: Sequence[str]
+    ) -> tuple[tuple[int, int], Changes]:
+        """The tail and what the caller can already see up to it, both from one snapshot.
+
+        A fresh stream starts at the tail and must not repeat history, yet a row whose id was taken
+        before the tail but that commits after it is news. Reading both under one repeatable-read
+        snapshot makes "already visible" mean exactly the rows the tail accounts for, so such a row
+        is not counted as seen and arrives on the next poll (inside the lookback).
+        """
+        async with self._read(repeatable=True) as conn:
+            tail = await self._tail_on(conn)
+            seen = await self._changes_on(
+                conn, actor, routes, tail[0] - CHANGES_LOOKBACK, tail[1] - CHANGES_LOOKBACK
+            )
+        return tail, seen
 
     async def changes(
         self, actor: str, routes: Sequence[str], after_event: int, after_seq: int
@@ -387,32 +436,42 @@ class ActivityReader:
         rows that are not the caller's: without that a quiet person's position would stay where
         their stream opened and every poll would scan everything written since.
         """
-        async with self._connection() as conn:
-            tail = await (await conn.execute(_TAIL)).fetchone()
-            high_event, high_seq = (int(tail[0]), int(tail[1])) if tail else (0, 0)
-            events = await conn.execute(
-                _EVENTS_AFTER,
-                {
-                    "actor": actor,
-                    "after": max(after_event, 0),
-                    "high": high_event,
-                    "kinds": list(USER_STREAM_EVENT_KINDS),
-                    "awaiting": AWAITING_KIND,
-                    "routes": [actor, *routes],
-                    "limit": CHANGES_PAGE,
-                },
-            )
-            event_rows = [EventRow(r[0], r[1], r[2], r[3] or {}) for r in await events.fetchall()]
-            launches = await conn.execute(
-                _LAUNCHES_AFTER,
-                {
-                    "actor": actor,
-                    "after": max(after_seq, 0),
-                    "high": high_seq,
-                    "limit": CHANGES_PAGE,
-                },
-            )
-            launch_rows = [LaunchChange(*r) for r in await launches.fetchall()]
+        async with self._read() as conn:
+            return await self._changes_on(conn, actor, routes, after_event, after_seq)
+
+    async def _changes_on(
+        self,
+        conn: psycopg.AsyncConnection[TupleRow],
+        actor: str,
+        routes: Sequence[str],
+        after_event: int,
+        after_seq: int,
+    ) -> Changes:
+        """`changes` on a connection the caller opened."""
+        high_event, high_seq = await self._tail_on(conn)
+        events = await conn.execute(
+            _EVENTS_AFTER,
+            {
+                "actor": actor,
+                "after": max(after_event, 0),
+                "high": high_event,
+                "kinds": list(USER_STREAM_EVENT_KINDS),
+                "awaiting": AWAITING_KIND,
+                "routes": [actor, *routes],
+                "limit": CHANGES_PAGE,
+            },
+        )
+        event_rows = [EventRow(r[0], r[1], r[2], r[3] or {}) for r in await events.fetchall()]
+        launches = await conn.execute(
+            _LAUNCHES_AFTER,
+            {
+                "actor": actor,
+                "after": max(after_seq, 0),
+                "high": high_seq,
+                "limit": CHANGES_PAGE,
+            },
+        )
+        launch_rows = [LaunchChange(*r) for r in await launches.fetchall()]
         return Changes(
             event_rows,
             launch_rows,
@@ -421,17 +480,26 @@ class ActivityReader:
         )
 
 
-async def flags_after_reconcile(
-    actor: str, status_of: StatusOf, session_ids: Sequence[str]
-) -> dict[str, SessionFlags]:
-    """A page of the conversation list's flags, after closing the page's ended launches.
+async def page_flags(actor: str, session_ids: Sequence[str]) -> dict[str, SessionFlags]:
+    """A page of the conversation list's flags; empty (every row quiet) when they cannot be read.
 
-    `jobs_running` is a bare count, so a row nothing closed would read as running for as long as
-    nobody opened `GET /activity`.
+    The flags decorate a list whose own rows were already read, so a database that cannot answer
+    this statement (a migration this build expects not yet applied, a statement timeout) costs the
+    glyphs, never the list. Counted and logged as a degradation.
     """
-    reader = ActivityReader()
-    await reconcile_open_launches(reader, actor, status_of, session_ids)
-    return await reader.flags(actor, session_ids)
+    try:
+        return await ActivityReader().flags(actor, session_ids)
+    except Exception as exc:
+        degraded(
+            logger,
+            "conversation_flags",
+            "could not read the running flags of %d conversations of %s (%s); the list shows them "
+            "quiet",
+            len(session_ids),
+            actor,
+            exc,
+        )
+        return {}
 
 
 async def reconcile_open_launches(
