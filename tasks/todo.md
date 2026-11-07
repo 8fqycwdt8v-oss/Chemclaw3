@@ -834,3 +834,22 @@ one in `Chemclaw3_ui` against the new contract.
       204, pushed as `op: "deleted"`; store Protocol + both stores; tests incl. Postgres.
 - [x] ADR for the delete (hard vs tombstone).
 - [ ] `make lint type test` green with Postgres up, skips reported.
+
+## CI: timing tests no longer assume an idle machine (2026-11-07)
+
+Source: `main`'s full run failing one different timing test per run (census of the last 31 `ci.yml`
+runs). The runner's Docker VM is shared with other containers, so a test that bounds wall-clock time
+tightly fails there without a defect. Each fix keeps the fault detectable: the faults only ever make
+the measured time longer.
+
+- [x] `test_calc_single_flight`: lease 2.4 s → 6 s (the heartbeat's own bound is `lease / 6`, which a
+      loaded database misses at 0.4 s); the renewal test holds 2.5 leases.
+- [x] `test_shared_limits` (replica ceiling): open the gate when the surplus turns have finished
+      being shed, not after a fixed 3.5 s.
+- [x] `test_connector_health` (queue and HTTP halves): budget 0.1 s → 1 s and 0.2 s → 0.5 s, thresholds
+      1.9 and 8 budgets; the product bound doubled, or removed, still fails them.
+- [x] `test_logging` (redaction timing): fastest of three runs, so one scheduler pause cannot fail
+      the 8x-input ratio; a quadratic redactor still does.
+- [ ] Full-suite runs of `main` after the merge: three consecutive green `check` jobs.
+- Not touched, no failure on current code: `test_hot_path_caching` (one `/readyz` "deployment
+  refused", 11-02), `test_retention` batch size, `test_withheld_write_tools` cwd check.
