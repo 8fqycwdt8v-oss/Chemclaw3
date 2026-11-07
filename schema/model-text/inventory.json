@@ -37,8 +37,8 @@
       "tokens": 3292
     },
     "on-demand": {
-      "entries": 114,
-      "tokens": 105478
+      "entries": 115,
+      "tokens": 105571
     }
   },
   "entries": [
@@ -2249,6 +2249,15 @@
       "tokens": 97,
       "chars": 371,
       "sha256": "0af3e8d5c062f9ae"
+    },
+    {
+      "id": "prose:chemclaw.agent.plan_scope:GATE_GUIDANCE",
+      "kind": "prose-constant",
+      "owner": "src/chemclaw/agent/plan_scope.py:GATE_GUIDANCE",
+      "residence": "on-demand",
+      "tokens": 93,
+      "chars": 356,
+      "sha256": "0c97b392dcef5880"
     },
     {
       "id": "prose:chemclaw.agent.plan_scope:_SCOPE_GUIDANCE",
