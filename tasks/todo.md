@@ -850,6 +850,10 @@ the measured time longer.
       1.9 and 8 budgets; the product bound doubled, or removed, still fails them.
 - [x] `test_logging` (redaction timing): fastest of three runs, so one scheduler pause cannot fail
       the 8x-input ratio; a quadratic redactor still does.
+- [x] The Postgres service's health check allowed 5 checks 5 s apart (25 s); the image's own init
+      (temporary server, shutdown checkpoint, restart) outlasts that on a busy host, and the job then
+      fails before any test runs ("the service 'postgres' is unhealthy", seen in the `check` and
+      `replicas` jobs). 30 s start period and 36 retries, in `ci.yml` (both jobs) and `mutants.yml`.
 - [ ] Full-suite runs of `main` after the merge: three consecutive green `check` jobs.
 - Not touched, no failure on current code: `test_hot_path_caching` (one `/readyz` "deployment
   refused", 11-02), `test_retention` batch size, `test_withheld_write_tools` cwd check.
