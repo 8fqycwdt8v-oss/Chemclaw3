@@ -59,6 +59,8 @@ from chemclaw.agent.chemclaw_agent import (
 )
 from chemclaw.agent.framing import ENVELOPE_TAG
 from chemclaw.agent.langgraph_agent import build_langgraph_agent
+from chemclaw.agent.plan_gate import gate_applies, harness_enabled_for
+from chemclaw.agent.plan_scope import ScopedTodoListMiddleware
 from chemclaw.agent.profile_discovery import load_profiles
 from chemclaw.agent.profiles import get_profile
 from chemclaw.agent.text_overlay import DIGEST_CHARS, active, block_text
@@ -800,12 +802,22 @@ def _prefix_section(entries: list[Entry], bound_names: set[str]) -> dict[str, in
     """The default profile's per-request prefix, in the parts the context floor charges.
 
     Tool schemas and the assembled instructions are counted as the floor counts them. Skill
-    descriptions are the maximal listing, before the capability narrowing. The deepagents
-    middleware's own prompt sections are not enumerable here and are in neither side of a comparison
-    except through `tool_schemas`.
+    descriptions are the maximal listing, before the capability narrowing. The todo middleware's
+    system prompt is built exactly as production builds it (`ScopedTodoListMiddleware`, with the
+    plan-gate paragraph where the gate applies under the recorded settings) and counted whole:
+    it rides on every model call, and the plan-card paragraph (2026-11-06) was invisible to the
+    ship rule's prefix check while it sat outside the count. The other deepagents middleware prompt
+    sections are still not enumerable here and are in neither side of a comparison except through
+    `tool_schemas`.
     """
+    profile = get_profile(None)
     schemas = sum(tokens(e.text) for e in entries if e.id.startswith("tool:"))
-    prompt = tokens(instructions_for(get_profile(None), bound_names))
+    prompt = tokens(instructions_for(profile, bound_names))
+    middleware = (
+        tokens(ScopedTodoListMiddleware(gated=gate_applies(profile)).system_prompt)
+        if harness_enabled_for(profile)
+        else 0
+    )
     skills = sum(
         tokens(e.text)
         for e in entries
@@ -815,7 +827,8 @@ def _prefix_section(entries: list[Entry], bound_names: set[str]) -> dict[str, in
         "tool_schemas": schemas,
         "instructions": prompt,
         "skill_descriptions": skills,
-        "total": schemas + prompt + skills,
+        "middleware_prompts": middleware,
+        "total": schemas + prompt + skills + middleware,
     }
 
 
