@@ -854,6 +854,12 @@ the measured time longer.
       (temporary server, shutdown checkpoint, restart) outlasts that on a busy host, and the job then
       fails before any test runs ("the service 'postgres' is unhealthy", seen in the `check` and
       `replicas` jobs). 30 s start period and 36 retries, in `ci.yml` (both jobs) and `mutants.yml`.
-- [ ] Full-suite runs of `main` after the merge: three consecutive green `check` jobs.
+- [x] `test_templates` (two independent steps overlap): step 1 s → 2 s; the elapsed bound had about a
+      second of slack over the fault. `peak == 2` still proves the overlap deterministically.
+- Full-suite samples of `main` on the merge commit: 1 green, 2 green, 3 red. The third failed on
+  the `test_templates` bound above and on two workers killed from outside (no pytest-timeout line).
+  The next `main` run then failed on Docker itself ("context deadline exceeded", container exec
+  errors). Both look like a starved shared VM: `chemclaw-control-plane` (the kind cluster) held 6.3 GB
+  and Paperless's web server 1.7 GB of its 13.7 GB while CI ran three coverage-traced workers.
 - Not touched, no failure on current code: `test_hot_path_caching` (one `/readyz` "deployment
   refused", 11-02), `test_retention` batch size, `test_withheld_write_tools` cwd check.
