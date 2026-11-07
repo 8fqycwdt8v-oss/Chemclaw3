@@ -25,7 +25,8 @@
     "tool_schemas": 64727,
     "instructions": 3934,
     "skill_descriptions": 3283,
-    "total": 71944
+    "middleware_prompts": 584,
+    "total": 72528
   },
   "totals": {
     "every-request": {
