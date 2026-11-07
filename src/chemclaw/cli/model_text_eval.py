@@ -419,6 +419,57 @@ async def check_arms(
         )
 
 
+#: A connector reported degraded in at least this share of one arm's turns...
+_DEGRADED_HIGH = 0.5
+#: ...and in at most this share of the other's makes the arms differ in what they can call.
+#: Wide apart on purpose: one connector blinking in one turn (the void run's `kinetics: 1`) is
+#: noise, a connector missing from a whole arm is the instrument failing.
+_DEGRADED_LOW = 0.1
+
+
+def unequal_surfaces(raw: dict[str, list[list[GradedProbe]]]) -> list[str]:
+    """Connectors one arm could not reach in most turns and the other reached in nearly all.
+
+    The tool-selection metric is any-of and the arm check reads overlays, so an arm that lacks a
+    whole connector otherwise scores as a second control with fewer tools. The first live
+    evaluation of 2026-11-05 returned SHIP over a candidate whose rxnfp connector refused every call
+    (421): `degraded` named `rxnfp` in 200 of its 200 turns and in none of the control's, and
+    nothing read it. This does.
+
+    Not covered: a connector one arm never *enabled* is not reported degraded, so a difference in
+    `CHEMCLAW_CONNECTORS_ENABLED` between the two doors still passes this check.
+
+    Args:
+        raw: Every graded probe so far, per arm and run.
+
+    Returns:
+        One sentence per connector whose degradation differs between the arms (empty when none).
+    """
+    share: dict[str, dict[str, float]] = {}
+    for arm, runs in raw.items():
+        turns = [record for run in runs for record in run]
+        if not turns:
+            continue
+        counts: dict[str, int] = {}
+        for record in turns:
+            for connector in set(record.outcome.degraded):
+                counts[connector] = counts.get(connector, 0) + 1
+        for connector, count in counts.items():
+            share.setdefault(connector, {})[arm] = count / len(turns)
+    findings = []
+    for connector, by_arm in sorted(share.items()):
+        control = by_arm.get(CONTROL, 0.0)
+        candidate = by_arm.get(CANDIDATE, 0.0)
+        if (control >= _DEGRADED_HIGH and candidate <= _DEGRADED_LOW) or (
+            candidate >= _DEGRADED_HIGH and control <= _DEGRADED_LOW
+        ):
+            findings.append(
+                f"connector {connector} was unreachable in {control:.0%} of the control's turns "
+                f"and {candidate:.0%} of the candidate's"
+            )
+    return findings
+
+
 async def collect(
     driver: ArmDriver, probes: list[Probe], runs: int
 ) -> dict[str, list[list[GradedProbe]]]:
@@ -428,7 +479,8 @@ async def collect(
     `restrict_to_common`'s decision, made once over all the runs.
 
     Raises:
-        Undecidable: A run graded nothing, which means the judge failed and not the system.
+        Undecidable: A run graded nothing, which means the judge failed and not the system, or the
+            arms differ in which connectors they could reach (`unequal_surfaces`).
     """
     raw: dict[str, list[list[GradedProbe]]] = {CONTROL: [], CANDIDATE: []}
     for run in range(1, runs + 1):
@@ -440,6 +492,12 @@ async def collect(
                 )
             raw[arm].append(graded)
             logger.info("%s run %d/%d: %d probes", arm, run, runs, len(graded))
+        # After each pair, so an arm missing a connector costs one pair of runs and not all of them.
+        if unequal := unequal_surfaces(raw):
+            raise Undecidable(
+                "the arms do not have the same tools, so no difference between them can be "
+                f"read as the text's: {'; '.join(unequal)}"
+            )
     return raw
 
 

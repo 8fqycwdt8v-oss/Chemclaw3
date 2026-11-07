@@ -737,3 +737,61 @@ def test_a_ledger_read_rides_out_a_dropped_connection(monkeypatch: pytest.Monkey
 
     with pytest.raises(ValueError):
         asyncio.run(delegation_run._read_through_blips(broken, ["s1"]))
+
+
+def _graded_with(degraded: list[str], probe_id: str = "p1") -> GradedProbe:
+    """One graded, booked probe whose turn reported `degraded` connectors as unreachable."""
+    outcome = ProbeOutcome(
+        probe_id=probe_id,
+        section=1,
+        persona="lab_technician",
+        bucket="A",
+        question="q",
+        degraded=degraded,
+    )
+    return GradedProbe(PROBE, outcome, Judgement(probe_id=probe_id, verdict="served"), 1, 1)
+
+
+def test_an_arm_missing_a_whole_connector_is_refused_not_scored() -> None:
+    """The 2026-11-05 void run: rxnfp refused every call in the candidate and nothing said so.
+
+    `degraded` named it in all 200 candidate turns and none of the control's, yet the evaluation
+    returned SHIP. A connector unreachable in most of one arm's turns and nearly all of the other's
+    reached means the arms do not have the same tools, so no table can be read as the text's.
+    """
+    raw = {
+        cli.CONTROL: [[_graded_with([]) for _ in range(10)]],
+        cli.CANDIDATE: [[_graded_with(["rxnfp"]) for _ in range(10)]],
+    }
+    (finding,) = cli.unequal_surfaces(raw)
+    assert "rxnfp" in finding and "0%" in finding and "100%" in finding
+    # A connector missing from the control instead is the same fault, said the same way.
+    flipped = {cli.CONTROL: raw[cli.CANDIDATE], cli.CANDIDATE: raw[cli.CONTROL]}
+    assert len(cli.unequal_surfaces(flipped)) == 1
+
+
+def test_a_connector_that_blinks_once_in_one_arm_is_noise() -> None:
+    """The void run also had `kinetics: 1` and `molfp: 1` in 400 turns; neither may refuse a run."""
+    blink = [_graded_with(["kinetics"])] + [_graded_with([]) for _ in range(199)]
+    raw = {cli.CONTROL: [blink], cli.CANDIDATE: [[_graded_with([]) for _ in range(200)]]}
+    assert cli.unequal_surfaces(raw) == []
+    # And a connector down in both arms is a fault of the cluster, equal for both.
+    both = {
+        cli.CONTROL: [[_graded_with(["bo"]) for _ in range(5)]],
+        cli.CANDIDATE: [[_graded_with(["bo"]) for _ in range(5)]],
+    }
+    assert cli.unequal_surfaces(both) == []
+
+
+def test_collect_stops_after_the_first_pair_of_runs_when_the_arms_differ() -> None:
+    """Checked per pair of runs, so a bad arm costs one pair and not the whole evaluation."""
+    order: list[tuple[str, int]] = []
+
+    class Driver:
+        async def run_once(self, arm: str, run: int, probes: list[Any]) -> list[GradedProbe]:
+            order.append((arm, run))
+            return [_graded_with(["rxnfp"] if arm == "candidate" else [])]
+
+    with pytest.raises(cli.Undecidable, match="rxnfp"):
+        asyncio.run(cli.collect(Driver(), [PROBE], 5))
+    assert order == [("control", 1), ("candidate", 1)]
