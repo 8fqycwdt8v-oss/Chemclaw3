@@ -269,8 +269,8 @@ async def billed_by_session(session_ids: Sequence[str]) -> dict[str, int]:
 #: Tries of one ledger read before a connection failure ends the run, and the pause between them.
 #: A live evaluation reads the ledger once per arm and run; the 2026-11-05/06 runs on kind lost two
 #: whole evaluations to a port-forward that was down for a second at exactly that read.
-_LEDGER_READ_TRIES = 3
-_LEDGER_RETRY_SECONDS = 5.0
+_LEDGER_READ_TRIES = 12
+_LEDGER_RETRY_SECONDS = 10.0
 
 
 async def _read_through_blips(

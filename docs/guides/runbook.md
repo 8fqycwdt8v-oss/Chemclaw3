@@ -3805,9 +3805,10 @@ the old budget under a larger prefix, and the thread pays the difference.
 **7. Monitoring.** On the *Tools and model* dashboard, **Artefact writes and refusals**:
 
 - `chemclaw_exhibit_writes_total{author_kind,op}` — every revision written, agent or human, created
-  or revised;
+  or revised, and every artefact a person deleted (`op="deleted"`);
 - `chemclaw_exhibit_refusals_total{reason}` — `invalid` (a 422 or a worded refusal: spec, binding,
-  citation, cap), `stale_revision`, `exhibit_limit`. A climbing `invalid` with flat writes is a model
+  citation, cap), `stale_revision`, `exhibit_limit`, `forbidden` (a member deleting what they
+  neither own nor created). A climbing `invalid` with flat writes is a model
   that cannot write the shape it is offered.
 
 Log events: `exhibit.created` / `exhibit.revised` (fields `exhibit_id`, `session`, `actor`,
@@ -3823,7 +3824,7 @@ report could not be shown as an artefact — the report note is the result eithe
 
 | Symptom | What it means |
 |---|---|
-| 409 `{"code": "exhibit_limit"}` | the session holds `CHEMCLAW_EXHIBIT_MAX_PER_SESSION` artefacts, or the artefact `CHEMCLAW_EXHIBIT_MAX_REVISIONS` revisions. Revise an existing one, or carry on in a new one from its head; raising the cap is a sizing decision |
+| 409 `{"code": "exhibit_limit"}` | the session holds `CHEMCLAW_EXHIBIT_MAX_PER_SESSION` artefacts, or the artefact `CHEMCLAW_EXHIBIT_MAX_REVISIONS` revisions. Revise or delete an existing one, or carry on in a new one from its head; raising the cap is a sizing decision |
 | 409 `{"code": "stale_revision", "head_revision": N}` | the edit was made against an older revision — somebody (or the agent) revised it first. The UI refetches and re-applies; nothing was lost |
 | 422 `{"code": "invalid_exhibit_ref"}` on `POST …/messages` | an `exhibit_refs` entry names an artefact this session does not hold or a revision it lacks, or artefacts are off. (More references than `CHEMCLAW_EXHIBIT_MAX_REFS` is a plain validation 422.) |
 | `GET /calc-artifacts/content` 404 | the reference is malformed, names nothing, or the blob was evicted between the listing and the read. An artefact citing it still reads; its `.xyz` export is a 404 too |

@@ -832,3 +832,17 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] The event stream starts under one snapshot, ends after fifteen minutes to renew its identity, and reports a deterministic fault as non-retryable
 - [x] Removing a member unfiles first; registering a launch no longer waits on Temporal before the insert
 - Review: `schema/api/openapi.json` changes only in three route descriptions (`DELETE /jobs/{id}`, `GET /sessions`, `GET /sessions/shared`); no shape changes, and the contract version stays.
+
+## Artefact follow-ups from the UI hardening (2026-11-06)
+
+Source: the three-way review of the artefact feature and `Chemclaw3_ui` PR #188. One PR here, then
+one in `Chemclaw3_ui` against the new contract.
+
+- [x] Scripts stay on by default (the owner's answer of 2026-11-06): the first change of this
+      branch, which made the docs say off and added a superseding ADR, is undone; no ADR is owed.
+- [x] Declare the 409 bodies (`stale_revision`, `exhibit_limit`) on the two artefact POSTs;
+      `make openapi`.
+- [x] `DELETE /sessions/{id}/exhibits/{xid}`: hard delete (revisions cascade), owner or creator,
+      204, pushed as `op: "deleted"`; store Protocol + both stores; tests incl. Postgres.
+- [x] ADR for the delete (hard vs tombstone).
+- [ ] `make lint type test` green with Postgres up, skips reported.
