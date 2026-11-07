@@ -228,7 +228,13 @@ async def agent_frequency(
         product_functional_group=product_functional_group,
         product_smiles=product_smiles,
     )
-    return await index.agent_counts(facet, version, roles, _page(limit))
+    report = await index.agent_counts(facet, version, roles, _page(limit))
+    if report.reactions_matching == 0 and named_reaction:
+        # The name facet is exact, so a name that matched nothing is told what the corpus calls it.
+        names = await index.similar_names(version, named_reaction)
+        if names:
+            report = report.model_copy(update={"similar_names": names})
+    return report
 
 
 async def reactions_with_product_substructure(
