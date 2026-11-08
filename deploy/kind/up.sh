@@ -95,6 +95,10 @@ ensure_cluster() {
     log "creating cluster $CLUSTER"
     kind create cluster --config "$KIND_DIR/kind-config.yaml" --wait 120s
   fi
+  # The node shares the Docker VM with the CI runner and other stacks. Uncapped it took ~250% CPU
+  # (2026-11-08) and starved the CI jobs into "context deadline exceeded"; KIND_CPUS=0 lifts the cap.
+  docker update --cpus "${KIND_CPUS:-3}" "$CLUSTER-control-plane" >/dev/null \
+    || log "warning: could not cap the node's CPUs"
   kubectl --context "$CTX" wait --for=condition=Ready node --all --timeout=120s >/dev/null \
     || die "the kind node did not become Ready in 120s"
 }
