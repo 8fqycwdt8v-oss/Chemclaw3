@@ -2645,7 +2645,8 @@ names the refusal, the setting and the counter.
 **429, `Retry-After: N`.** The per-principal request budget. It is a token bucket:
 `CHEMCLAW_SERVICE_RATE_LIMIT_PER_MINUTE` is the sustained refill and
 `CHEMCLAW_SERVICE_RATE_LIMIT_BURST` is what one caller may spend at once. The code default `0`
-disables it; the chart ships `120` and `30`. Watch `chemclaw_requests_rate_limited_total` — a steady non-zero rate is usually
+disables it; the chart ships `120` and `120` (the burst was `30` until 2026-11-08, which a page open
+of the UI overran: about 39 requests in two seconds). Watch `chemclaw_requests_rate_limited_total` — a steady non-zero rate is usually
 a script someone wrote against the API rather than an attack, and the fix is to raise the burst for
 that deployment, not to switch the limiter off.
 
