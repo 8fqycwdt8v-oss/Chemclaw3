@@ -674,3 +674,40 @@ def test_a_frequency_report_says_how_many_reactions_matched_not_only_how_many_it
         assert none.verdict.startswith("NO MATCH: 0 labelled reaction(s)")
 
     _both_backends(_body)
+
+
+def test_a_name_that_matches_nothing_says_which_stored_names_it_nearly_is() -> None:
+    """The live run asked for Buchwald-Hartwig and the stored label is a longer string.
+
+    The facet is an exact match on purpose (a loose one would silently move counts), so a name that
+    matches nothing now lists the stored names that share its words, with their counts, and the
+    model can ask again with one exactly. A name that shares only a generic word ("coupling") with
+    a stored name suggests nothing: a Heck coupling is not a Suzuki one.
+    """
+
+    async def _body(index: LabelIndex, tag: str) -> None:
+        near = await agent_frequency(index, _VERSION, named_reaction="Hartwig Buchwald", limit=50)
+        assert near.reactions_matching == 0
+        assert near.similar_names[0].name == "Buchwald-Hartwig amination"
+        assert near.similar_names[0].reactions >= 3
+        assert "Buchwald-Hartwig amination" in near.verdict
+        assert "exactly" in near.verdict
+
+        partial = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald amination reaction", limit=50
+        )
+        assert [s.name for s in partial.similar_names][:1] == ["Buchwald-Hartwig amination"]
+
+        generic = await agent_frequency(index, _VERSION, named_reaction="Heck coupling", limit=50)
+        assert generic.reactions_matching == 0 and generic.similar_names == []
+
+        nothing = await agent_frequency(index, _VERSION, named_reaction="Wittig", limit=50)
+        assert nothing.similar_names == []
+        assert "Stored names" not in nothing.verdict
+
+        exact = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald-Hartwig amination", limit=50
+        )
+        assert exact.reactions_matching >= 3 and exact.similar_names == []
+
+    _both_backends(_body)

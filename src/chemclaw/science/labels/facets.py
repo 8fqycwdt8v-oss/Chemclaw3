@@ -100,6 +100,15 @@ class FacetSelection(BaseModel):
     )
 
 
+class SimilarName(BaseModel):
+    """A stored reaction name sharing words with one that matched nothing, and how many it holds."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    reactions: int = Field(ge=1, description="Labelled reactions carrying exactly this name.")
+
+
 class AgentCount(BaseModel):
     """One species in one role, and how often the facet's reactions used it.
 
@@ -137,6 +146,14 @@ class FrequencyReport(BaseModel):
     )
     coverage: CorpusCoverage
     truncated: bool = False
+    similar_names: list[SimilarName] = Field(
+        default_factory=list,
+        description=(
+            "Only when the facet's name matched nothing: the stored names that share its words, "
+            "with their counts. The name facet is an exact match, so ask again with one of these "
+            "exactly."
+        ),
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -146,10 +163,19 @@ class FrequencyReport(BaseModel):
         A `computed_field` so the sentence is serialized with the result.
         """
         if self.reactions_matching == 0:
+            stored = ""
+            if self.similar_names:
+                listed = "; ".join(
+                    f"'{s.name}' ({s.reactions} reactions)" for s in self.similar_names
+                )
+                stored = (
+                    f"Stored names that share its words: {listed}. The name is matched exactly, so "
+                    "ask again with one of these exactly. "
+                )
             return (
                 "NO MATCH: 0 labelled reaction(s) match this facet, so the question was not "
                 "answered. The name may be spelt differently in the corpus (try the RXNO id, or a "
-                "search by structure). "
+                f"search by structure). {stored}"
                 f"{self.coverage.verdict} Its totals are the denominator the labelled share is "
                 "taken over, not a number of matches: do not quote them as one."
             )
