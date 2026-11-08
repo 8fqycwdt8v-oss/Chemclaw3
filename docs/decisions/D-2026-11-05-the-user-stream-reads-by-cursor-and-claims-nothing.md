@@ -103,7 +103,7 @@ option; this costs one `SET TRANSACTION` on the first read only.
 
 **The stream's identity is renewed.** The caller's principal and roles are read once, when the
 stream opens, and `Principal` carries no token expiry. The stream therefore ends after
-`USER_STREAM_MAX_SECONDS` (15 minutes) with a retryable `error` frame (`stream_lagged`: reopen the
+`activity_stream_max_seconds` (15 minutes) with a retryable `error` frame (`stream_lagged`: reopen the
 view), and the reconnect with `Last-Event-ID` runs authentication again; a person removed from a
 role or whose token was revoked is cut off within that time. Membership in a conversation was
 already evaluated per poll. The per-conversation stream is unchanged.
@@ -161,7 +161,7 @@ must check the marker first: the cap clears when the caller closes one of its ow
   tenth poll that asks Temporal about at most five runs, each at most once a minute.
 - A launch committed more than the lookback behind a later one is missed by the stream and found by
   `GET /activity`, which is why a client re-reads it after any gap.
-- Reconcile on the read routes is per process: `_CHECKED` (a bounded LRU of `CHECKED_RUNS_MAX`) lets
+- Reconcile on the read routes is per process: `_CHECKED` (a bounded LRU of `launch_checked_runs_max`) lets
   each process ask Temporal about a run at most once a minute, so N replicas ask up to N times per run
   per minute, each pass at most five runs and one timeout (3 s) wide. It never fails the read: a
   Temporal outage, a hung broker or an unreadable open-runs query is logged and the list or snapshot is
@@ -174,8 +174,15 @@ must check the marker first: the cap clears when the caller closes one of its ow
   not whose or what), cheaper than a per-tenant counter, which would need a new table and a lock on
   every write.
 - Per-connection memory is bounded: the sent sets are pruned to the lookback, and the memory of each
-  question's reported state is an LRU of `AWAITING_REPORTED_MAX`; forgetting a question costs one
-  repeated frame.
+  question's reported state is an LRU of `activity_awaiting_reported_max`; forgetting a question
+  costs one repeated frame.
+- Every threshold here is a `Settings` field with an `.env.example` line (`activity_*`,
+  `launch_reconcile_*`, `launch_checked_runs_max`, `projects_max_per_user`), shipped at the values
+  quoted above (a test pins them). The page of one read (twice the lookback) and the floor of a
+  resume (ten times it) are derived from `activity_changes_lookback`, so they stay above it
+  whatever the operator sets. The project id and name lengths (64 and 120 characters, with the
+  title's 200) stay constants: they are the `maxLength` of the published OpenAPI contract, and an
+  environment variable must not change a contract.
 - Tests: `tests/test_activity.py` (non-destructive read, consumed rows readable, cursor resume and
   clamping, stragglers, the start snapshot, stream lifetime and failures, isolation, membership per
   poll), `tests/test_job_launches.py` (run identity, closers, reconcile), `tests/test_launch_sites.py`

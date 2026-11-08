@@ -144,7 +144,7 @@ async def test_projects_are_capped_per_person_and_ordered_by_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The cap is per owner, and a project made without a position goes last."""
-    monkeypatch.setattr(projects, "PROJECTS_MAX_PER_USER", 2)
+    monkeypatch.setattr(settings, "projects_max_per_user", 2)
     store = InMemoryProjectStore()
     first = await store.create("alice", "a", "", None)
     second = await store.create("alice", "b", "", None)
@@ -226,7 +226,7 @@ def test_a_patch_must_send_something_and_may_not_null_a_field(in_process: None) 
 
 def test_the_project_cap_is_a_409(in_process: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the cap a create says so."""
-    monkeypatch.setattr(projects, "PROJECTS_MAX_PER_USER", 1)
+    monkeypatch.setattr(settings, "projects_max_per_user", 1)
     alice = _client(_memory_app(), _ALICE)
     assert alice.post("/projects", json={"name": "one"}).status_code == 201
     assert alice.post("/projects", json={"name": "two"}).status_code == 409
@@ -413,7 +413,7 @@ async def test_the_durable_project_cap_holds_per_person(monkeypatch: pytest.Monk
     await migrated_db_or_skip()
     store = PostgresProjectStore()
     owner = f"capped-{_RUN}"
-    monkeypatch.setattr(projects, "PROJECTS_MAX_PER_USER", 2)
+    monkeypatch.setattr(settings, "projects_max_per_user", 2)
     await store.create(owner, "a", "", None)
     await store.create(owner, "b", "", None)
     with pytest.raises(ProjectLimitReached):
@@ -432,7 +432,7 @@ async def test_concurrent_creates_cannot_pass_the_cap(monkeypatch: pytest.Monkey
     every one of a simultaneous burst sees the same count and all pass.
     """
     await migrated_db_or_skip()
-    monkeypatch.setattr(projects, "PROJECTS_MAX_PER_USER", 3)
+    monkeypatch.setattr(settings, "projects_max_per_user", 3)
     store = PostgresProjectStore()
     owner = f"burst-{_RUN}"
 

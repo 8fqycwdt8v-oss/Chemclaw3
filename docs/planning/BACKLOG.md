@@ -57,7 +57,6 @@ Provenance for older rows: `docs/archive/findings-2026-08.md` and git history.
 
 ### Everything else
 
-- [ ] **Promote the project cap, the reconcile and the event-stream tunables to `Settings`** [S] — `PROJECTS_MAX_PER_USER` (`agent/projects.py`), `RECONCILE_AFTER_SECONDS`, `RECONCILE_MAX_PER_PASS`, `RECONCILE_TIMEOUT_SECONDS`, `RECONCILE_INTERVAL_SECONDS` (`agent/job_launches.py`), `RECONCILE_EVERY_POLLS` (`api/routes/activity.py`), `CURSOR_FLOOR_SPAN`, `CHANGES_LOOKBACK`, `SNAPSHOT_MAX_SESSIONS` and `SNAPSHOT_MAX_JOBS_PER_SESSION`, `CHANGES_PAGE`, `OPEN_RUNS_MAX` (`agent/activity.py`), `AWAITING_REPORTED_MAX` (`api/routes/streams.py`), `ACTIVITY_DEFAULT_WINDOW`, `ACTIVITY_MAX_WINDOW`, `USER_STREAM_MAX_SECONDS` (`api/routes/activity.py`), `CHECKED_RUNS_MAX` (`agent/job_launches.py`), `PROJECT_ID_MAX_CHARS` and `PROJECT_NAME_MAX_CHARS` (`agent/projects.py`) are module constants, because a `Settings` field needs a line in `.env.example`, which is not edited by hand. *Trigger:* an operator needs one of them different from its shipped value; promote them all in one change with their `.env.example` lines.
 - [ ] **deepagents 0.7.32 waits on the live model-text evaluation** [S] — the bump rewrites upstream's `task`, `read_file` and `edit_file` text, so it ships behind
   `docs/guides/model-text-evaluation.md`; 0.7.31+ also takes `FilesystemMiddleware(permissions=)` publicly, so the `_permissions` shim in `agent/langgraph_agent.py::_middleware` goes with it.
 

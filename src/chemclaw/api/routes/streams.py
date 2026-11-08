@@ -48,16 +48,15 @@ logger = logging.getLogger(__name__)
 _POLL_SPREAD = 0.25
 
 
-#: Most questions one stream connection remembers the reported state of. A stream lives as long as
-#: its tab and a busy workspace opens and settles questions all day, so the memory is a bounded
-#: LRU: forgetting a question costs one repeated frame (these streams are at-least-once), not
-#: memory.
-AWAITING_REPORTED_MAX = 1024
+# Questions one stream connection remembers the reported state of (`activity_awaiting_reported_max`)
+# are a bounded LRU: a stream lives as long as its tab and a busy workspace opens and settles
+# questions all day, and forgetting one costs a repeated frame (these streams are at-least-once),
+# not memory.
 
 
 def new_awaiting_memory() -> BoundedLru[str, str]:
     """An empty per-connection memory of the newest `awaiting_answer` state sent per request."""
-    return BoundedLru(AWAITING_REPORTED_MAX)
+    return BoundedLru(settings.activity_awaiting_reported_max)
 
 
 def first_report_of(memory: BoundedLru[str, str], request_id: str, state_now: str) -> bool:

@@ -798,7 +798,7 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] Conversation list flags (turn running, jobs running, project), `session_id` on push-back frames, `scope` on a budget refusal
 - [x] Projects and per-person filing (`projects`, `session_placement`, migration 138): `/projects`, `PATCH /sessions/{id}`, `GET /sessions?project=`
 - [x] Tests, API contract 2.1.0, ADRs, docs
-- Review: the new tunables are module constants, not `Settings` fields, because a field needs a line in `.env.example`; `docs/planning/BACKLOG.md` lists them for promotion.
+- Review: the new tunables were module constants until `.env.example` could be edited; they are `Settings` fields now (`activity_*`, `launch_reconcile_*`, `launch_checked_runs_max`, `projects_max_per_user`), the id and name lengths stay constants (OpenAPI `maxLength`).
 
 ## Multi-project activity: first review round
 - [x] Launch registry: status-only reconcile (never fetches a result), a row stands for one run (migration 139), insert-then-probe registration, a database address passed through to the closers, a no-op store without a database

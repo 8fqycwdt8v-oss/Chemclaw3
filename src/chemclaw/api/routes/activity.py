@@ -24,12 +24,11 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from sse_starlette.sse import EventSourceResponse
 
 from chemclaw.agent.activity import (
-    CHANGES_LOOKBACK,
-    CURSOR_FLOOR_SPAN,
     ActivityJob,
     ActivityReader,
     Changes,
     LaunchChange,
+    cursor_floor_span,
     reconcile_open_launches,
 )
 from chemclaw.agent.job_launches import StatusOf
@@ -76,22 +75,11 @@ from chemclaw.exhibits.models import PUSH_KIND as EXHIBIT_PUSH_KIND
 
 logger = logging.getLogger(__name__)
 
-#: How far back `jobs_finished` looks when the caller names no `since`.
-ACTIVITY_DEFAULT_WINDOW = timedelta(hours=1)
-#: The furthest back `since` may reach; an older value is clamped, not refused, so a client that
-#: was closed for a weekend asks the same question as one closed for an hour.
-ACTIVITY_MAX_WINDOW = timedelta(days=7)
-
-#: A poll in this many reconciles the actor's open launches against Temporal. With the shipped poll
-#: interval that is every few tens of seconds, under the reconcile's own per-run rate limit, so
-#: most passes ask nothing.
-RECONCILE_EVERY_POLLS = 10
-
-#: How long one user stream stays open. The caller's identity and roles are read once, when the
-#: stream opens, so the stream ends (with a retryable error frame) at this age and the reconnect
-#: (`Last-Event-ID`) is authenticated afresh: a person who left a group or whose token was revoked
-#: is cut off within this time. `Principal` carries no token expiry to end it sooner.
-USER_STREAM_MAX_SECONDS = 15 * 60
+# The default and maximum `jobs_finished` window, the reconcile cadence of a stream poll and the
+# age at which a user stream ends (it re-authenticates on reconnect, so a revoked token or a
+# removed group member is cut off within it) are `Settings` fields:
+# `activity_default_window_seconds`, `activity_max_window_seconds`,
+# `activity_reconcile_every_polls` and `activity_stream_max_seconds`.
 
 #: The header, and the `detail`, of the 429 for the per-user stream cap. The rate limiter's 429 on
 #: the same route carries `Retry-After`; this one never does, so a client tells them apart by that.
@@ -104,7 +92,7 @@ _CURSOR = re.compile(r"^([0-9]{1,18})-([0-9]{1,18})$")
 
 
 class StreamIdentityExpired(Exception):
-    """A user stream reached `USER_STREAM_MAX_SECONDS`; its client reconnects to be re-checked."""
+    """A user stream reached `activity_stream_max_seconds`; its client reconnects to be checked."""
 
 
 def format_cursor(event_id: int, seq: int) -> str:
@@ -132,12 +120,13 @@ def start_cursor(last_event_id: str | None, after: str | None) -> tuple[int, int
 
 
 def _window(since: datetime | None, now: datetime) -> datetime:
-    """The lower bound for finished jobs: `since` clamped into `[now - 7 days, now]`."""
+    """The lower bound for finished jobs: `since` clamped into `[now - max window, now]`."""
+    widest = timedelta(seconds=settings.activity_max_window_seconds)
     if since is None:
-        return now - ACTIVITY_DEFAULT_WINDOW
+        return now - min(timedelta(seconds=settings.activity_default_window_seconds), widest)
     if since.tzinfo is None:
         since = since.replace(tzinfo=UTC)
-    return min(max(since, now - ACTIVITY_MAX_WINDOW), now)
+    return min(max(since, now - widest), now)
 
 
 def _job_out(job: ActivityJob) -> ActivityJobOut:
@@ -268,9 +257,10 @@ def _launch_frame(change: LaunchChange) -> JobStartedEvent | JobCompletedEvent |
 class _Position:
     """A stream's place in the two counters it follows, and what it has already sent.
 
-    Rows are re-read from `CHANGES_LOOKBACK` behind the position because a counter value can become
-    visible after a higher one; `sent_*` is what stops that re-read repeating a frame within this
-    connection. Only values still inside the lookback are kept, so the sets stay bounded.
+    Rows are re-read from `activity_changes_lookback` behind the position because a counter value
+    can become visible after a higher one; `sent_*` is what stops that re-read repeating a frame
+    within this connection. Only values still inside the lookback are kept, so the sets stay
+    bounded.
     """
 
     def __init__(self, event_id: int, seq: int) -> None:
@@ -288,21 +278,23 @@ class _Position:
         """Move past everything in `changes` and forget what fell out of the lookback."""
         self.event_id = max(self.event_id, changes.next_event)
         self.seq = max(self.seq, changes.next_seq)
-        self.sent_events = {i for i in self.sent_events if i > self.event_id - CHANGES_LOOKBACK}
-        self.sent_launches = {i for i in self.sent_launches if i > self.seq - CHANGES_LOOKBACK}
+        lookback = settings.activity_changes_lookback
+        self.sent_events = {i for i in self.sent_events if i > self.event_id - lookback}
+        self.sent_launches = {i for i in self.sent_launches if i > self.seq - lookback}
 
 
 def resume_position(start: tuple[int, int], tail: tuple[int, int]) -> tuple[int, int]:
     """Where a stream resumed from cursor `start` actually reads from, given the current `tail`.
 
-    Each counter is clamped into `[tail - CURSOR_FLOOR_SPAN, tail]`. A value past the tail (a
+    Each counter is clamped into `[tail - cursor_floor_span(), tail]`. A value past the tail (a
     cursor from a database that was restored, or one made up) would otherwise freeze that half of
     the stream until the counter caught up; a value far behind it (`0-0`) would make every poll
     scan the whole history.
     """
+    span = cursor_floor_span()
     return (
-        max(min(start[0], tail[0]), tail[0] - CURSOR_FLOOR_SPAN, 0),
-        max(min(start[1], tail[1]), tail[1] - CURSOR_FLOOR_SPAN, 0),
+        max(min(start[0], tail[0]), tail[0] - span, 0),
+        max(min(start[1], tail[1]), tail[1] - span, 0),
     )
 
 
@@ -326,10 +318,10 @@ async def user_event_frames(
     `stream_ready` cursor then differs from the one sent: that is the signal to re-read
     `GET /activity`. Each frame's `id:` is the position after it. `routes` are the names a
     question can be asked of the actor under. With `status_of`, the actor's launches that Temporal
-    says have ended are closed every `RECONCILE_EVERY_POLLS` polls, and the closes arrive as
-    frames. `max_polls` bounds the loop for tests. Past `max_seconds` on `clock` the stream raises
-    `StreamIdentityExpired` before reading again, so the caller can end it for a re-authenticated
-    reconnect.
+    says have ended are closed every `activity_reconcile_every_polls` polls, and the closes
+    arrive as frames. `max_polls` bounds the loop for tests. Past `max_seconds` on `clock` the
+    stream raises `StreamIdentityExpired` before reading again, so the caller can end it for a
+    re-authenticated reconnect.
 
     A new connection reads the tail and the rows already visible under one snapshot
     (`ActivityReader.open_at_tail`): those are history; a row that commits afterwards is news even
@@ -352,10 +344,11 @@ async def user_event_frames(
     while max_polls is None or polls < max_polls:
         if max_seconds is not None and clock() - opened >= max_seconds:
             raise StreamIdentityExpired
-        if status_of is not None and polls % RECONCILE_EVERY_POLLS == 0:
+        if status_of is not None and polls % settings.activity_reconcile_every_polls == 0:
             await reconcile_open_launches(reader, actor, status_of)
+        lookback = settings.activity_changes_lookback
         changes = await reader.changes(
-            actor, routes, position.event_id - CHANGES_LOOKBACK, position.seq - CHANGES_LOOKBACK
+            actor, routes, position.event_id - lookback, position.seq - lookback
         )
         for frame in _frames(changes, position, awaiting_reported):
             yield frame
@@ -447,7 +440,7 @@ async def user_events(
         reader=ActivityReader(),
         poll_seconds=spread_poll_interval(),
         status_of=front_door.run_state,
-        max_seconds=USER_STREAM_MAX_SECONDS,
+        max_seconds=settings.activity_stream_max_seconds,
     )
     handed_off = False
     try:

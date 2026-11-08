@@ -274,7 +274,7 @@ class _Answers:
 def fresh_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty memory of what reconcile asked, and room for a pass of many runs."""
     monkeypatch.setattr(job_launches, "_CHECKED", BoundedLru(64))
-    monkeypatch.setattr(job_launches, "RECONCILE_MAX_PER_PASS", 99)
+    monkeypatch.setattr(settings, "launch_reconcile_max_per_pass", 99)
 
 
 async def test_reconcile_closes_what_temporal_says_ended_and_leaves_the_rest(
@@ -328,7 +328,7 @@ async def test_a_slow_broker_leaves_rows_open_and_the_pass_costs_one_timeout(
     store: _RecordingStore, fresh_checks: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Many runs asked at once, none answering: the pass ends at the timeout, not at their sum."""
-    monkeypatch.setattr(job_launches, "RECONCILE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(settings, "launch_reconcile_timeout_seconds", 0.2)
     status_of = _Answers({f"slow-{n}": 30.0 for n in range(8)})
     started = asyncio.get_running_loop().time()
     closed = await reconcile([OpenRun(f"slow-{n}", "r") for n in range(8)], status_of)
@@ -344,10 +344,10 @@ async def test_reconcile_asks_about_a_run_at_most_once_per_interval_and_a_bounde
     """A polled endpoint cannot turn into a Temporal describe per job per read."""
     monkeypatch.setattr(job_launches, "_CHECKED", BoundedLru(64))
     status_of = _Answers(
-        {f"j-{n}": RunOutcome(None, "r") for n in range(job_launches.RECONCILE_MAX_PER_PASS + 3)}
+        {f"j-{n}": RunOutcome(None, "r") for n in range(settings.launch_reconcile_max_per_pass + 3)}
     )
     runs = [OpenRun(job_id, "r") for job_id in status_of.answers]
-    limit = job_launches.RECONCILE_MAX_PER_PASS
+    limit = settings.launch_reconcile_max_per_pass
     clock = [1000.0]
     await reconcile(runs, status_of, clock=lambda: clock[0])
     assert len(status_of.asked) == limit
@@ -360,9 +360,36 @@ async def test_reconcile_asks_about_a_run_at_most_once_per_interval_and_a_bounde
     )
 
     status_of.asked.clear()
-    clock[0] += job_launches.RECONCILE_INTERVAL_SECONDS
+    clock[0] += settings.launch_reconcile_interval_seconds
     await reconcile(runs[:1], status_of, clock=lambda: clock[0])
     assert status_of.asked == [(runs[0].job_id, "r")]
+
+
+async def test_the_reconcile_interval_follows_the_setting(
+    store: _RecordingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shorter `launch_reconcile_interval_seconds` lets the same run be asked again sooner."""
+    monkeypatch.setattr(job_launches, "_CHECKED", BoundedLru(64))
+    monkeypatch.setattr(settings, "launch_reconcile_interval_seconds", 5.0)
+    status_of = _Answers({"j-0": RunOutcome(None, "r")})
+    runs = [OpenRun("j-0", "r")]
+    clock = [1000.0]
+    await reconcile(runs, status_of, clock=lambda: clock[0])
+    clock[0] += 4.0
+    await reconcile(runs, status_of, clock=lambda: clock[0])
+    assert len(status_of.asked) == 1, "asked again inside the configured interval"
+    clock[0] += 1.0
+    await reconcile(runs, status_of, clock=lambda: clock[0])
+    assert len(status_of.asked) == 2, "not asked again once the configured interval passed"
+
+
+def test_the_memory_of_asked_runs_is_sized_by_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(job_launches, "_CHECKED", None)
+    monkeypatch.setattr(settings, "launch_checked_runs_max", 2)
+    memory = job_launches._checked()
+    for n in range(5):
+        memory.put(OpenRun(f"j-{n}", "r"), 0.0)
+    assert len(memory) == 2
 
 
 # --- The durable store, against the real schema ---------------------------------------------
@@ -768,6 +795,4 @@ async def test_the_strict_close_raises_where_the_best_effort_one_swallows(
 
 def test_the_memory_of_asked_runs_holds_more_than_a_reconcile_pass_can_open() -> None:
     """Evicting a run before its interval is up would re-describe it on every read."""
-    from chemclaw.agent.activity import OPEN_RUNS_MAX
-
-    assert job_launches.CHECKED_RUNS_MAX > 100 * OPEN_RUNS_MAX
+    assert settings.launch_checked_runs_max > 100 * settings.activity_open_runs_max

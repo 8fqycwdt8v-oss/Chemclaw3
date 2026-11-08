@@ -866,7 +866,7 @@ async def test_the_event_stream_route_binds_each_requests_tenant(
     the route itself as two tenants, so it is the request task's own binding that is under test. The
     stream's lifetime is shortened so that it ends, with its renewal frame, and can be read whole.
     """
-    monkeypatch.setattr(routes_activity, "USER_STREAM_MAX_SECONDS", 0.4)
+    monkeypatch.setattr(settings, "activity_stream_max_seconds", 0.4)
     monkeypatch.setattr(routes_activity, "spread_poll_interval", lambda: 0.05)
     async with two_tenant_world(monkeypatch) as world:
         await _seed_stream(world)

@@ -32,6 +32,7 @@ from typing import Literal, NamedTuple, Protocol
 
 from chemclaw.agent.session_store import _session_connection, _session_dsn
 from chemclaw.core.bounded import BoundedLru
+from chemclaw.core.config import settings
 from chemclaw.core.errors import SubsystemUnavailableError
 from chemclaw.core.identity_context import get_current_actor
 from chemclaw.core.metrics_bridge import degraded
@@ -46,17 +47,7 @@ logger = logging.getLogger(__name__)
 EndedState = Literal["completed", "failed", "cancelled", "unknown"]
 LaunchState = EndedState | Literal["running"]
 
-#: How long an open row is trusted before `reconcile` asks Temporal about it: past the time a
-#: wrapper workflow takes to write its record after the run ends.
-RECONCILE_AFTER_SECONDS = 120.0
-#: Most (job, run) pairs one reconcile pass asks Temporal about, so a read stays cheap.
-RECONCILE_MAX_PER_PASS = 5
-#: Bound on one Temporal status call. The calls of a pass run together, so this is also the bound on
-#: the whole pass. A slower answer leaves the row open for the next pass.
-RECONCILE_TIMEOUT_SECONDS = 3.0
-#: Least time between two asks about one run, so a polled endpoint does not describe a long run on
-#: every read.
-RECONCILE_INTERVAL_SECONDS = 60.0
+# The reconcile thresholds (`launch_reconcile_*`, `launch_checked_runs_max`) are `Settings` fields.
 
 # Keyed by the member names of Temporal's `WorkflowExecutionStatus`, which this layer reads
 # structurally and does not import. `CONTINUED_AS_NEW` is deliberately absent (the run is open):
@@ -284,7 +275,9 @@ def job_launch_store() -> JobLaunchStore:
 async def _probe(handle: LaunchHandle) -> RunOutcome:
     """The run's current outcome, `RunOutcome(None, "")` when Temporal cannot be asked in time."""
     try:
-        description = await asyncio.wait_for(handle.describe(), RECONCILE_TIMEOUT_SECONDS)
+        description = await asyncio.wait_for(
+            handle.describe(), settings.launch_reconcile_timeout_seconds
+        )
     except Exception:
         logger.debug("could not describe launched job %s", handle.id, exc_info=True)
         return RunOutcome(None, "")
@@ -371,11 +364,15 @@ async def close_launches(
         return 0
 
 
-#: Runs remembered as recently asked about. Above what a busy deployment holds open at once, so a
-#: pass does not forget a run before its interval is up; the memory is per process, so a deployment
-#: of N replicas asks Temporal about one run up to N times per interval.
-CHECKED_RUNS_MAX = 16384
-_CHECKED: BoundedLru[OpenRun, float] = BoundedLru(CHECKED_RUNS_MAX)
+_CHECKED: BoundedLru[OpenRun, float] | None = None
+
+
+def _checked() -> BoundedLru[OpenRun, float]:
+    """The per-process memory of runs recently asked about, sized by `launch_checked_runs_max`."""
+    global _CHECKED
+    if _CHECKED is None:
+        _CHECKED = BoundedLru(settings.launch_checked_runs_max)
+    return _CHECKED
 
 
 async def reconcile(
@@ -386,22 +383,24 @@ async def reconcile(
 ) -> dict[OpenRun, EndedState]:
     """Close the launches of those of `runs` that Temporal says have ended; `{run: state}`.
 
-    Asks at most `RECONCILE_MAX_PER_PASS` distinct runs, none more than once per
-    `RECONCILE_INTERVAL_SECONDS`, all at once, each bounded by `RECONCILE_TIMEOUT_SECONDS` (so a
-    pass costs one timeout at worst). Per answer: an ended outcome closes that run's rows with it;
+    Asks at most `launch_reconcile_max_per_pass` distinct runs, none more than once per
+    `launch_reconcile_interval_seconds`, all at once, each bounded by
+    `launch_reconcile_timeout_seconds` (so a pass costs one timeout at worst). Per answer: an ended
+    outcome closes that run's rows with it;
     "no such run and no record of one" arrives as `unknown`, since nothing will ever close it; a
     run still open, a slow answer and an unreachable broker all leave the rows open. The close is
     `close_launches`, so a database failure leaves them for the next pass.
     """
     now = (clock or time.monotonic)()
+    checked = _checked()
     due: list[OpenRun] = []
     for run in dict.fromkeys(runs):
-        if len(due) >= RECONCILE_MAX_PER_PASS:
+        if len(due) >= settings.launch_reconcile_max_per_pass:
             break
-        last = _CHECKED.get(run)
-        if last is not None and now - last < RECONCILE_INTERVAL_SECONDS:
+        last = checked.get(run)
+        if last is not None and now - last < settings.launch_reconcile_interval_seconds:
             continue
-        _CHECKED.put(run, now)
+        checked.put(run, now)
         due.append(run)
     answers = await asyncio.gather(*(_ended_state(run, status_of) for run in due))
     closed: dict[OpenRun, EndedState] = {}
@@ -416,7 +415,7 @@ async def _ended_state(run: OpenRun, status_of: StatusOf) -> EndedState | None:
     """How `run` ended per Temporal, or `None` while it is open or cannot be asked."""
     try:
         outcome = await asyncio.wait_for(
-            status_of(run.job_id, run.run_id), RECONCILE_TIMEOUT_SECONDS
+            status_of(run.job_id, run.run_id), settings.launch_reconcile_timeout_seconds
         )
     except (TimeoutError, SubsystemUnavailableError):
         # A slow or unreachable broker is expected and says nothing about the run.

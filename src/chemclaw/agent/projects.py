@@ -25,9 +25,9 @@ from psycopg.rows import TupleRow
 from chemclaw.agent.session_store import _session_connection, _session_dsn
 from chemclaw.core.config import settings
 
-#: Most projects one person may hold; a create past it is refused. Folders for a sidebar, not a
-#: catalogue.
-PROJECTS_MAX_PER_USER = 200
+# The most projects one person may hold is `settings.projects_max_per_user`. The two lengths below
+# stay constants: they are the `maxLength` of the published OpenAPI contract, so an environment
+# variable must not move them.
 #: Longest project id a request may name. Ids are minted here as 32 hex characters; the bound
 #: keeps a made-up one from being compared, logged or echoed at any length.
 PROJECT_ID_MAX_CHARS = 64
@@ -39,7 +39,7 @@ PROJECT_COLOR_PATTERN = re.compile(r"^(#[0-9a-fA-F]{6}|[a-z][a-z0-9-]{0,31})?$")
 
 
 class ProjectLimitReached(Exception):
-    """The person already holds `PROJECTS_MAX_PER_USER` projects."""
+    """The person already holds `projects_max_per_user` projects."""
 
 
 class Project(NamedTuple):
@@ -145,7 +145,7 @@ class ProjectStore(Protocol):
     """The project registry and placement — durable or in-process, one contract."""
 
     async def create(self, owner: str, name: str, color: str, position: int | None) -> Project:
-        """Make a project for `owner`; `ProjectLimitReached` past `PROJECTS_MAX_PER_USER`."""
+        """Make a project for `owner`; `ProjectLimitReached` past `projects_max_per_user`."""
         ...
 
     async def for_owner(self, owner: str, *, include_archived: bool) -> list[Project]:
@@ -216,7 +216,7 @@ class PostgresProjectStore:
                     "name": name,
                     "color": color,
                     "position": position,
-                    "cap": PROJECTS_MAX_PER_USER,
+                    "cap": settings.projects_max_per_user,
                 },
             )
             created = await cursor.fetchone()
@@ -348,7 +348,7 @@ class InMemoryProjectStore:
     async def create(self, owner: str, name: str, color: str, position: int | None) -> Project:
         """Make a project for `owner`."""
         mine = [p for p in self._projects.values() if p.owner == owner]
-        if len(mine) >= PROJECTS_MAX_PER_USER:
+        if len(mine) >= settings.projects_max_per_user:
             raise ProjectLimitReached(owner)
         project = Project(
             uuid.uuid4().hex,

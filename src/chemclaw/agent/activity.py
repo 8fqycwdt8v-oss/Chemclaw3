@@ -30,44 +30,46 @@ import psycopg
 from psycopg.rows import TupleRow
 
 from chemclaw.agent.job_launches import (
-    RECONCILE_AFTER_SECONDS,
     OpenRun,
     StatusOf,
     reconcile,
 )
 from chemclaw.agent.session_store import _session_connection, _session_dsn
+from chemclaw.core.config import settings
 from chemclaw.core.metrics_bridge import degraded
 from chemclaw.durable.awaiting import AWAITING_KIND
 
 logger = logging.getLogger(__name__)
 
-#: Most sessions a snapshot examines by recency. Sessions older than the newest N are still
-#: included when the person has something queued or a job of their own in the window.
-SNAPSHOT_MAX_SESSIONS = 200
-#: Most job rows reported per session; a conversation with more running is not a case to enumerate.
-SNAPSHOT_MAX_JOBS_PER_SESSION = 20
-#: How many ids/sequence values behind the cursor a poll re-reads. A value is assigned before its
-#: row commits, so a lower one can become visible after a higher one has been read; the stream
-#: deduplicates what it already sent.
-CHANGES_LOOKBACK = 200
-#: Rows one `changes` read returns per table; a larger backlog arrives over the next polls. Above
-#: the lookback, so a full page always reaches past the rows the lookback re-reads and the position
-#: moves.
-CHANGES_PAGE = 2 * CHANGES_LOOKBACK
+# The snapshot caps, the lookback and the open-run limit are `Settings` fields
+# (`activity_snapshot_max_sessions`, `activity_snapshot_max_jobs_per_session`,
+# `activity_changes_lookback`, `activity_open_runs_max`).
 
-#: Most open runs one `open_runs` read returns: enough that a person's runs the reconcile has just
-#: asked about do not hide the ones it has not, few enough to read cheaply.
-OPEN_RUNS_MAX = 50
+#: A `changes` read returns this many times the lookback rows per table; a larger backlog arrives
+#: over the next polls. Above the lookback, so a full page always reaches past the rows the lookback
+#: re-reads and the position moves.
+CHANGES_PAGE_FACTOR = 2
+
+
+def changes_page() -> int:
+    """Rows one `changes` read returns per table."""
+    return CHANGES_PAGE_FACTOR * settings.activity_changes_lookback
+
 
 #: Event kinds the user stream reports from `session_events`. Job outcomes come from
 #: `job_launches` instead: a push-back row is addressed to one conversation, a launch to each.
 USER_STREAM_EVENT_KINDS = (AWAITING_KIND, "exhibit")
 
-#: How far behind the newest counter value a resumed stream may start. A cursor older than this
-#: (a client away for a long while, or one that sent `0-0`) starts here instead, so a resume never
-#: scans more than a bounded range of `session_events` and `job_launches`; the client learns of it
-#: from `stream_ready` carrying a different cursor than it sent.
-CURSOR_FLOOR_SPAN = 10 * CHANGES_LOOKBACK
+#: How many lookbacks behind the newest counter value a resumed stream may start. A cursor older
+#: than this (a client away for a long while, or one that sent `0-0`) starts there instead, so a
+#: resume never scans more than a bounded range of `session_events` and `job_launches`; the client
+#: learns of it from `stream_ready` carrying a different cursor than it sent.
+CURSOR_FLOOR_FACTOR = 10
+
+
+def cursor_floor_span() -> int:
+    """How far behind the tail a resumed stream may start, derived from the lookback."""
+    return CURSOR_FLOOR_FACTOR * settings.activity_changes_lookback
 
 
 class QueuedTicket(NamedTuple):
@@ -352,8 +354,8 @@ class ActivityReader:
             "actor": actor,
             "routes": [actor, *routes],
             "since": since,
-            "cap": SNAPSHOT_MAX_SESSIONS,
-            "jobs": SNAPSHOT_MAX_JOBS_PER_SESSION,
+            "cap": settings.activity_snapshot_max_sessions,
+            "jobs": settings.activity_snapshot_max_jobs_per_session,
         }
         async with self._read() as conn:
             cursor = await conn.execute(_SNAPSHOT, params)
@@ -392,9 +394,9 @@ class ActivityReader:
                 _OPEN_RUNS,
                 {
                     "actor": actor,
-                    "grace": RECONCILE_AFTER_SECONDS,
+                    "grace": settings.launch_reconcile_after_seconds,
                     "sessions": list(session_ids) if session_ids is not None else None,
-                    "limit": OPEN_RUNS_MAX,
+                    "limit": settings.activity_open_runs_max,
                 },
             )
             return [OpenRun(row[0], row[1]) for row in await cursor.fetchall()]
@@ -420,10 +422,11 @@ class ActivityReader:
         snapshot makes "already visible" mean exactly the rows the tail accounts for, so such a row
         is not counted as seen and arrives on the next poll (inside the lookback).
         """
+        lookback = settings.activity_changes_lookback
         async with self._read(repeatable=True) as conn:
             tail = await self._tail_on(conn)
             seen = await self._changes_on(
-                conn, actor, routes, tail[0] - CHANGES_LOOKBACK, tail[1] - CHANGES_LOOKBACK
+                conn, actor, routes, tail[0] - lookback, tail[1] - lookback
             )
         return tail, seen
 
@@ -449,6 +452,7 @@ class ActivityReader:
     ) -> Changes:
         """`changes` on a connection the caller opened."""
         high_event, high_seq = await self._tail_on(conn)
+        page = changes_page()
         events = await conn.execute(
             _EVENTS_AFTER,
             {
@@ -458,7 +462,7 @@ class ActivityReader:
                 "kinds": list(USER_STREAM_EVENT_KINDS),
                 "awaiting": AWAITING_KIND,
                 "routes": [actor, *routes],
-                "limit": CHANGES_PAGE,
+                "limit": page,
             },
         )
         event_rows = [EventRow(r[0], r[1], r[2], r[3] or {}) for r in await events.fetchall()]
@@ -468,15 +472,15 @@ class ActivityReader:
                 "actor": actor,
                 "after": max(after_seq, 0),
                 "high": high_seq,
-                "limit": CHANGES_PAGE,
+                "limit": page,
             },
         )
         launch_rows = [LaunchChange(*r) for r in await launches.fetchall()]
         return Changes(
             event_rows,
             launch_rows,
-            high_event if len(event_rows) < CHANGES_PAGE else event_rows[-1].id,
-            high_seq if len(launch_rows) < CHANGES_PAGE else launch_rows[-1].seq,
+            high_event if len(event_rows) < page else event_rows[-1].id,
+            high_seq if len(launch_rows) < page else launch_rows[-1].seq,
         )
 
 
