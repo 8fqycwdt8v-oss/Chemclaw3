@@ -16,7 +16,8 @@ MEASURED_PAGE_OPEN = 39
 
 
 def _config() -> dict[str, str]:
-    return yaml.safe_load(VALUES.read_text(encoding="utf-8"))["config"]
+    config: dict[str, str] = yaml.safe_load(VALUES.read_text(encoding="utf-8"))["config"]
+    return config
 
 
 def test_the_burst_covers_a_page_open_with_headroom() -> None:
