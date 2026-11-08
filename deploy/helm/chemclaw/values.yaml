@@ -1385,12 +1385,16 @@ config:
   # over a shared endpoint has no reason not to be. The turn guards above bound what reaches the
   # LLM; this bounds everything else — `/jobs`, `/schedules`, `/sessions` — which was
   # entirely unmetered, so a loop with no LLM call in it cost nothing to run.
-  # 120/min sustained with a burst of 30: far above a chemist clicking through a UI, far below what
-  # a script can do. Per process, so `service.autoscaling.maxReplicas` multiplies the real ceiling —
+  # 120/min sustained with a burst of 120: far above a chemist clicking through a UI, far below what
+  # a script can do over a minute. The burst was 30 until 2026-11-08, when a page open was measured
+  # sending about 39 requests in two seconds (27 in one: sessions, shared sessions, projects, skills,
+  # profiles, digests, activity, members, exhibits), so the last of them, sometimes the user's own
+  # message, got a 429. A burst of 120 covers a page open with room; the sustained rate is what
+  # bounds a script. Per process, so `service.autoscaling.maxReplicas` multiplies the real ceiling —
   # the same caveat the admission cap carries, and the reason a fleet-wide limit belongs at the
   # ingress rather than here.
   CHEMCLAW_SERVICE_RATE_LIMIT_PER_MINUTE: "120"
-  CHEMCLAW_SERVICE_RATE_LIMIT_BURST: "30"
+  CHEMCLAW_SERVICE_RATE_LIMIT_BURST: "120"
   # The admission cap, per front-door process. Stated here rather than left to the code default for
   # a reason the code default cannot serve: the HPA's occupancy target is a *fraction of this*
   # (`service.autoscaling.occupancy.targetPercent`), so the number the autoscaler scales against and
