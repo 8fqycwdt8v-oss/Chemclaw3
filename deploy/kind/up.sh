@@ -611,6 +611,20 @@ wait_http_ok() {
   die "smoke: $name answered ${code:-nothing} at $url, not 200"
 }
 
+# `/readyz` answers 200 with `"connectors_unhealthy": N` while a fleet server is still starting (a cold
+# `chem` pod took 88 s on 2026-11-08, and 5 or 6 were unhealthy right after a redeploy), so a 200 alone
+# lets the first turns run without a connector's tools. Wait for none to be unhealthy. Measured the
+# other way too: once a server answers, the next turn has its tools again (no breaker delay).
+wait_connectors_healthy() {
+  local attempts="${1:-150}" body=""
+  for _ in $(seq 1 "$attempts"); do
+    body="$(curl -s -m 8 "$FRONT_DOOR/readyz" || true)"
+    case "$body" in *'"connectors_unhealthy":0'*) log "smoke: every connector healthy"; return ;; esac
+    sleep 2
+  done
+  die "smoke: connectors still unhealthy after $((attempts * 2)) s; /readyz said: ${body:-nothing}"
+}
+
 # The caller's credential for the API: none in devauth (the front door mints its dev principal), a
 # token from the mock tenant's mint in oidc-mock — for `alice`, who holds `chemist`, the role
 # values-kind-oidc-mock.yaml names privileged, so the durable job is hers to launch.
@@ -655,6 +669,7 @@ smoke() {
   log "smoke: front door, UI, a mock-LLM turn, a durable job"
   wait_http_ok "front door /healthz" "$FRONT_DOOR/healthz"
   wait_http_ok "front door /readyz (connectors_required)" "$FRONT_DOOR/readyz"
+  wait_connectors_healthy
   if have "$(ui_image)"; then wait_http_ok "UI /readyz" "$UI_URL/readyz"; fi
   wait_http_ok "Temporal UI" "$TEMPORAL_UI_URL/" 15
 
