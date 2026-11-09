@@ -561,3 +561,20 @@ def test_the_stale_image_check_needs_nothing_but_the_standard_library() -> None:
     }
     assert imported <= set(sys.stdlib_module_names) | {"__future__"}, imported
     assert "src/chemclaw/cli/kind_stale_images.py" in _UP
+
+
+def test_the_smoke_waits_for_every_connector_to_be_healthy_not_just_for_a_200() -> None:
+    """`/readyz` says 200 with `connectors_unhealthy: N` while a fleet server is still starting.
+
+    A cold `chem` pod took 88 s to become ready (2026-11-08) and 5 or 6 connectors were unhealthy
+    right after a redeploy, so a bare 200 let the first turns run without their tools. The smoke
+    waits for none to be unhealthy, straight after the 200.
+    """
+    text = (Path(__file__).resolve().parents[1] / "deploy" / "kind" / "up.sh").read_text(
+        encoding="utf-8"
+    )
+    smoke = text[text.index("\nsmoke() {") :]
+    readyz = smoke.index('wait_http_ok "front door /readyz')
+    healthy = smoke.index("wait_connectors_healthy")
+    assert readyz < healthy < smoke.index('wait_http_ok "UI /readyz"')
+    assert '"connectors_unhealthy":0' in text

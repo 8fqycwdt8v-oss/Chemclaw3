@@ -71,7 +71,7 @@ spec:
         fsGroup: 999
       containers:
         - name: postgres
-          image: pgvector/pgvector:pg16
+          image: pgvector/pgvector:0.8.7-pg16
           imagePullPolicy: IfNotPresent
           # Room for the chart's declared fleet ceiling (`postgres.maxConnections` in
           # values-kind.yaml) plus Temporal's own pools, which the chart's arithmetic does not see.

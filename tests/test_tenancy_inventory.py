@@ -43,11 +43,13 @@ _MINTED: dict[str, str] = {
     "experiment_arm_results": _SERIAL,
     "experiment_protocol_status_events": _SERIAL,
     "job_records": _WORKFLOW,
+    "job_launches": f"{_WORKFLOW}, and a conversation that asked for it",
     "note_proposals": f"{_SERIAL}; the proposal's identity is `_KEYED_CONSTRAINTS`",
     "pending_request_answers": f"{_WORKFLOW} and the run id Temporal mints",
     "pending_requests": _WORKFLOW,
     "plan_approvals": _SERIAL,
     "plan_authors": f"{_SESSION}, and a hash of that session's plan",
+    "projects": "a project id the front door mints (a uuid), never chosen by the client",
     "predictions": f"{_SERIAL}; the prediction's identity is `_KEYED_CONSTRAINTS`",
     "result_publications": f"{_SERIAL}; the publication's identity is `_KEYED_CONSTRAINTS`",
     "session_attachments": "an attachment id the front door mints",
@@ -57,6 +59,7 @@ _MINTED: dict[str, str] = {
     "session_members": f"{_SESSION}, and a member of it",
     "session_messages": _SERIAL,
     "session_owners": _SESSION,
+    "session_placement": f"{_SESSION}, and the person who filed it",
     "session_turn_frames": f"{_SERIAL}; a frame is scoped, the request it answers is not",
     "session_turn_queue": "a ticket the front door mints",
     "subscriptions": f"{_SERIAL}; the subscription's identity is `_WIDENED_INDEXES`",
@@ -69,6 +72,8 @@ _MINTED: dict[str, str] = {
 _MINTED_UNIQUES: dict[str, str] = {
     "bo_suggestions_job_idx": "a campaign id and a job id, which is a scoped workflow id",
     "session_events_dedupe_idx": "a workflow id, the run id Temporal mints, or a minted exhibit id",
+    "projects_owner_id_key": "a minted project id and the person who owns it: the target of the "
+    "placement foreign key, not an identity of its own",
 }
 
 _KEYED = {

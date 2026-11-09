@@ -130,6 +130,10 @@ Then:
 make model-text-eval ARGS="--candidate-url http://127.0.0.1:8001 --candidate-overlay /path/to/overlay"
 ```
 
+A batch that edits text only one agent profile reads is measured under that profile: add
+`--profile <name>` (both arms open every probe's session with it). Without it every probe runs on the
+default agent, where such a batch cannot show an effect.
+
 The first run prints the plan and stops: **a live run starts only when the planned count is typed
 back.** By default it asks 50 probes (a systematic sample; `--sample 0` asks all of them), 5 runs,
 2 arms: 500 agent turns and up to 500 judge calls. Add `--confirm-turns 500` to spend it. A plan

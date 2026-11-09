@@ -22,6 +22,7 @@ with workflow.unsafe.imports_passed_through():
     from chemclaw.agent.session_events import record_session_event
     from chemclaw.core.config import settings
     from chemclaw.core.metrics_bridge import record_metric
+    from chemclaw.durable.launch_close import own_run_id
     from chemclaw.durable.publish import (
         activity_failure_reason,
         light_write_queue_wait_timeout,
@@ -60,8 +61,13 @@ async def record_session_event_activity(event: SessionEventInput) -> None:
 
     A thin wrapper over `chemclaw.agent.session_events.record_session_event`.
     """
+    job_id = event.payload.get("job_id")
     await record_session_event(
-        event.session_id, event.kind, event.payload, dedupe_key=event.dedupe_key
+        event.session_id,
+        event.kind,
+        event.payload,
+        dedupe_key=event.dedupe_key,
+        run_id=own_run_id(job_id) if isinstance(job_id, str) else "",
     )
 
 

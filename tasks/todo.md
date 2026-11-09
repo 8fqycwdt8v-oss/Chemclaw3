@@ -4,6 +4,9 @@ Source: the read-only architecture review of 2026-10-07 across Chemclaw3, Chemcl
 Chemclaw3_ui. This file is the plan for implementing **every** finding of that review, in waves.
 The previous task (deep documentation pass, 2026-10-04) shipped and its record is in git history.
 
+The follow-on waves W9–W15 (data sources and long-running compute) are planned in
+`docs/planning/sources-and-compute-programme.md` and sequenced against the waves below.
+
 ## Decisions taken (2026-10-07, by the owner)
 
 - **Knowledge graph: Postgres only, no git.** Not a mirror, not an export target: git leaves the
@@ -790,3 +793,111 @@ the parallel gate is W3.10–W3.12, the model-facing text is W2.13–W2.17, and 
 - [x] shipped `data/access/roles.yaml` (viewer, chemist-development, chemist-medchem, admin)
 - [x] tests, ADR, docs
 - [x] hide unauthorized tools from the model's surface; durable roles (signed payload)
+
+## Multi-project activity: backend
+- [x] Running-job registry (`job_launches`, migration 137): a row per requesting conversation, written where a launch is announced to the turn, closed by the job record, the push-back writer and the workflows' own ends, reconciled against Temporal on reads
+- [x] `GET /activity`: one bounded statement over the conversations a person owns or was admitted to
+- [x] `GET /events`: one resumable stream per person that claims nothing; retention of consumed rows checked (kept at the shipped 0)
+- [x] Conversation list flags (turn running, jobs running, project), `session_id` on push-back frames, `scope` on a budget refusal
+- [x] Projects and per-person filing (`projects`, `session_placement`, migration 138): `/projects`, `PATCH /sessions/{id}`, `GET /sessions?project=`
+- [x] Tests, API contract 2.1.0, ADRs, docs
+- Review: the new tunables were module constants until `.env.example` could be edited; they are `Settings` fields now (`activity_*`, `launch_reconcile_*`, `launch_checked_runs_max`, `projects_max_per_user`), the id and name lengths stay constants (OpenAPI `maxLength`).
+
+## Multi-project activity: first review round
+- [x] Launch registry: status-only reconcile (never fetches a result), a row stands for one run (migration 139), insert-then-probe registration, a database address passed through to the closers, a no-op store without a database
+- [x] Closers: the workflows' failure and cancel paths close their launches; the event stream and the list routes reconcile too
+- [x] Stream: the resume cursor is clamped into a readable range; a question is shown only to people who could answer it; tests for stragglers and a concurrent model claim; a two-tenant probe
+- [x] Projects: the per-person cap is held under a lock, filings go with a removed membership, ids and query strings are bounded, a PATCH is atomic; isolation and parity tests
+- [x] Budget scope tests, OpenAPI responses, erasure on Postgres, ADR notes, the BACKLOG row
+- [x] Gates: lint, type, the new and related tests, the contract, golden, tenancy, layering and repo-map checks
+- Review: same-person-different-tenant isolation is the tenancy probe's; same-tenant isolation is the SQL owner scoping, tested without row-level security.
+
+## Multi-project activity: second review round
+- [x] `GET /events` is 501 without a durable session store; `GET /activity` stays an empty 200 there
+- [x] The stream-cap 429 carries `X-Chemclaw-Stream-Cap: 1` and no `Retry-After`; the rate limit keeps `Retry-After`
+- [x] `job_failed.outcome` (`failed`, `cancelled`, `unknown`) on `GET /events`
+- [x] A completion's summary is the conversation's own push-back (migration 140 indexes the lookup), else the job record's keys
+- [x] A repeated question state is one frame and a new state another; `session_count` counts only reachable, spoken-in filings
+- [x] Stream position under row-level security is the tenant's own; the global-sequence gap is an accepted weak signal (ADR)
+- [x] The memory of reported questions is a bounded LRU on both streams
+- [x] A Temporal outage leaves the lists and `/activity` at 200; the reconcile bound per process is in the ADR
+- [x] Gates re-run, `schema/api/openapi.json` regenerated
+
+## Multi-project activity: third review round
+- [x] The conversation lists answer when their flags cannot be read, and close ended launches after the response
+- [x] `GET /activity` keeps a long-running job visible behind newer finished ones; every activity read runs with the JIT off; the awaiting filter of the stream is a keyed lookup
+- [x] Names keep joiners and direction marks that real scripts need and refuse control characters, direction overrides and blank-looking names
+- [x] `PATCH /sessions/{id}` returns the stored row with the caller's own `owned`; a rename is the owner's in the statement itself; project, rename and filing writes leave an audit line
+- [x] Migration 141 (three read indexes) with its lock notes in `infra/sql/README.md`; `GET /projects` counts in one grouped query
+- [x] The closing activity raises on a database failure so it is retried; a finished report or tournament closes its launches itself
+- [x] The operator's cancel closes nothing; the run's own end decides; one mapping from a record's state to a launch state
+- [x] The launch registry follows the configured database, not the session-store kind
+- [x] The event stream starts under one snapshot, ends after fifteen minutes to renew its identity, and reports a deterministic fault as non-retryable
+- [x] Removing a member unfiles first; registering a launch no longer waits on Temporal before the insert
+- Review: `schema/api/openapi.json` changes only in three route descriptions (`DELETE /jobs/{id}`, `GET /sessions`, `GET /sessions/shared`); no shape changes, and the contract version stays.
+
+## Artefact follow-ups from the UI hardening (2026-11-06)
+
+Source: the three-way review of the artefact feature and `Chemclaw3_ui` PR #188. One PR here, then
+one in `Chemclaw3_ui` against the new contract.
+
+- [x] Scripts stay on by default (the owner's answer of 2026-11-06): the first change of this
+      branch, which made the docs say off and added a superseding ADR, is undone; no ADR is owed.
+- [x] Declare the 409 bodies (`stale_revision`, `exhibit_limit`) on the two artefact POSTs;
+      `make openapi`.
+- [x] `DELETE /sessions/{id}/exhibits/{xid}`: hard delete (revisions cascade), owner or creator,
+      204, pushed as `op: "deleted"`; store Protocol + both stores; tests incl. Postgres.
+- [x] ADR for the delete (hard vs tombstone).
+- [ ] `make lint type test` green with Postgres up, skips reported.
+
+## CI: timing tests no longer assume an idle machine (2026-11-07)
+
+Source: `main`'s full run failing one different timing test per run (census of the last 31 `ci.yml`
+runs). The runner's Docker VM is shared with other containers, so a test that bounds wall-clock time
+tightly fails there without a defect. Each fix keeps the fault detectable: the faults only ever make
+the measured time longer.
+
+- [x] `test_calc_single_flight`: lease 2.4 s → 6 s (the heartbeat's own bound is `lease / 6`, which a
+      loaded database misses at 0.4 s); the renewal test holds 2.5 leases.
+- [x] `test_shared_limits` (replica ceiling): open the gate when the surplus turns have finished
+      being shed, not after a fixed 3.5 s.
+- [x] `test_connector_health` (queue and HTTP halves): budget 0.1 s → 1 s and 0.2 s → 0.5 s, thresholds
+      1.9 and 8 budgets; the product bound doubled, or removed, still fails them.
+- [x] `test_logging` (redaction timing): fastest of three runs, so one scheduler pause cannot fail
+      the 8x-input ratio; a quadratic redactor still does.
+- [x] The Postgres service's health check allowed 5 checks 5 s apart (25 s); the image's own init
+      (temporary server, shutdown checkpoint, restart) outlasts that on a busy host, and the job then
+      fails before any test runs ("the service 'postgres' is unhealthy", seen in the `check` and
+      `replicas` jobs). 30 s start period and 36 retries, in `ci.yml` (both jobs) and `mutants.yml`.
+- [x] `test_templates` (two independent steps overlap): step 1 s → 2 s; the elapsed bound had about a
+      second of slack over the fault. `peak == 2` still proves the overlap deterministically.
+- Full-suite samples of `main` on the merge commit: 1 green, 2 green, 3 red. The third failed on
+  the `test_templates` bound above and on two workers killed from outside (no pytest-timeout line).
+  The next `main` run then failed on Docker itself ("context deadline exceeded", container exec
+  errors). Both look like a starved shared VM: `chemclaw-control-plane` (the kind cluster) held 6.3 GB
+  and Paperless's web server 1.7 GB of its 13.7 GB while CI ran three coverage-traced workers.
+- Not touched, no failure on current code: `test_hot_path_caching` (one `/readyz` "deployment
+  refused", 11-02), `test_retention` batch size, `test_withheld_write_tools` cwd check.
+
+## CI: main red after the image-modes merge and a starved runner (2026-11-08)
+
+Source: `main`'s `ci.yml` runs 826, 831 and 836 (last green 740). No code under test changed in
+between; the failures are one stale test and three host-load shapes.
+
+- [x] `test_knowledge` askpass: the Containerfile's `COPY` gained `--chmod=0755` (image-modes), and
+      the test still matched the plain string. It now matches the instruction with any flags; the
+      mode itself stays pinned by `test_containerfile_modes`.
+- [x] `test_event_loop_offload`: the injected-block tests bounded the worst loop stall at half a
+      one-second block, and a starved runner stalled two workers at once (600, 516 and 1757 ms, the
+      last longer than the whole block). The stubs now ask the loop to run a callback and wait for
+      it, so "the loop stayed free" is an event: an inline call or a loop that waits synchronously
+      on a worker still fails (both mutations watched failing), scheduling noise cannot.
+      The digest's matching blocks the same way, which the old test did not cover.
+- [x] Postgres service: the image's init server gave up its shutdown after `pg_ctl`'s default
+      60 s ("server does not shut down", run 826 `replicas`). `PGCTLTIMEOUT=150` in `ci.yml` (both
+      jobs) and `mutants.yml`, inside the existing health window.
+- [x] `make type` on `main`: `test_chart_rate_limit_burst` returned `Any` from a typed helper
+      (merged after the last run); annotated.
+- Not touched: run 831's `replicas` test timeouts (a 123 s Postgres checkpoint write; the cause is
+  the kind node's CPU, capped in #753), the hub-expansion and substructure-verify stall bounds
+  (they time real work, so the witness does not fit).

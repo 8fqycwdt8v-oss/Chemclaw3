@@ -135,10 +135,53 @@ def _worst_loop_stall(coro_factory: Any) -> tuple[float, list[int]]:
     return max(stalls, default=0.0), loop_thread
 
 
-# How long the stand-in corpus read blocks for. Long enough that an inline call is unmistakable
-# against scheduler noise, short enough to keep the test fast; the assertions below are stated as
-# fractions of it rather than as absolute milliseconds.
-_BLOCK_SECONDS = 0.3
+#: How long a blocking stand-in waits for the event loop to answer before it concludes the loop is
+#: held. Generous, so a starved runner still answers; well under the per-test timeout, so a held
+#: loop fails as this file's assertion rather than as a timeout dump.
+_LOOP_ANSWER_SECONDS = 30.0
+
+
+class _LoopWitness:
+    """A blocking stand-in that records whether the event loop served a callback while it ran.
+
+    A stub calls `block()` where real work would block. It asks the loop to run a callback and
+    waits for it: off the loop the callback runs as soon as the loop is scheduled, however loaded
+    the machine; on the loop, or while the loop's thread waits synchronously on the call, it cannot
+    run, so the wait runs out. "The loop stayed free" is an event here, not a wall-clock bound, so a
+    shared runner's scheduling noise cannot fail it and no amount of it can pass a held loop.
+    """
+
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.loop_thread: int | None = None
+        self.answered: list[bool] = []
+
+    def block(self) -> None:
+        """Wait for the loop to run a callback; record whether it did."""
+        assert self.loop is not None, "the witness was called outside `run`"
+        if threading.get_ident() == self.loop_thread or not all(self.answered):
+            # The loop is this thread, or it already failed to answer: the verdict is decided,
+            # and waiting again could only spend the timeout once more.
+            self.answered.append(False)
+            return
+        served = threading.Event()
+        self.loop.call_soon_threadsafe(served.set)
+        self.answered.append(served.wait(_LOOP_ANSWER_SECONDS))
+
+    def run(self, coro_factory: Any) -> int:
+        """Run `coro_factory()` on a fresh loop the stubs can reach; return the loop's thread."""
+
+        async def _run() -> int:
+            self.loop = asyncio.get_running_loop()
+            self.loop_thread = threading.get_ident()
+            await coro_factory()
+            return self.loop_thread
+
+        return asyncio.run(_run())
+
+    def loop_stayed_free(self) -> bool:
+        """Every blocking call saw the loop answer, and at least one call happened."""
+        return bool(self.answered) and all(self.answered)
 
 
 def test_the_digest_reads_and_matches_the_corpus_off_the_event_loop(
@@ -148,16 +191,18 @@ def test_the_digest_reads_and_matches_the_corpus_off_the_event_loop(
 
     `load_notes` and the O(subscriptions x notes) match are blocking, on a loop shared with other
     activities' heartbeats, including long searches that are costly to redeliver. The corpus holds
-    a note the subscription matches, so the matching is observable: `_matches` records its thread.
+    a note the subscription matches, so the matching is observable: `_matches` records its thread
+    and blocks like the read.
     """
     from chemclaw.durable import digest
 
     threads: list[int] = []
     matched_on: list[int] = []
+    witness = _LoopWitness()
 
     def _slow_load(*args: Any, **kwargs: Any) -> list[Any]:
         threads.append(threading.get_ident())
-        time.sleep(_BLOCK_SECONDS)
+        witness.block()
         return [Note(id="suzuki-run", type="reaction", created_by="agent", body="A Suzuki run.")]
 
     # One subscription, not zero: with none, `_match_corpus` returns before touching the corpus, so
@@ -171,20 +216,26 @@ def test_the_digest_reads_and_matches_the_corpus_off_the_event_loop(
     monkeypatch.setattr(corpus, "load_notes", _slow_load)
     monkeypatch.setattr(digest, "all_subscriptions", _one_subscription)
     monkeypatch.setattr(digest, "conflict_index", _no_disputes)
-    monkeypatch.setattr(digest, "_matches", _thread_recording(digest._matches, matched_on))
+    real_matches = digest._matches
 
-    stall_ms, loop_thread = _worst_loop_stall(digest.collect_digests)
+    def _blocking_match(*args: Any, **kwargs: Any) -> Any:
+        matched_on.append(threading.get_ident())
+        witness.block()
+        return real_matches(*args, **kwargs)
+
+    monkeypatch.setattr(digest, "_matches", _blocking_match)
+
+    loop_thread = witness.run(digest.collect_digests)
 
     assert threads, "the corpus read never happened"
     assert matched_on, "the subscription matched nothing, so the matching hop is not exercised"
-    assert all(thread not in loop_thread for thread in matched_on), (
+    assert all(thread != loop_thread for thread in matched_on), (
         "collect_digests matched subscriptions against notes on the event loop"
     )
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"the digest held the worker's loop for {stall_ms:.1f} ms of a "
-        f"{_BLOCK_SECONDS * 1000:.0f} ms corpus read"
+    assert witness.loop_stayed_free(), (
+        "collect_digests held the worker's loop while it read or matched the corpus"
     )
-    assert all(thread not in loop_thread for thread in threads), (
+    assert all(thread != loop_thread for thread in threads), (
         "collect_digests read the note corpus on the event loop"
     )
 
@@ -205,7 +256,7 @@ def test_the_memory_note_builders_run_off_the_event_loop(
     Each ends in a corpus read after CPU-bound clustering over the reaction corpus. The builder
     puts the clustering and the retirement pairing in worker threads, and the store keeps its read
     off the loop. The clustering yields a note, so the read and the pairing both happen, and each
-    blocks for `_BLOCK_SECONDS` on its recorded thread.
+    blocks on its recorded thread until the loop answers.
     """
     from chemclaw.durable import memory_jobs
     from chemclaw.memory import jobs
@@ -218,11 +269,12 @@ def test_the_memory_note_builders_run_off_the_event_loop(
     threads: list[int] = []
     reads: list[int] = []
     pairings: list[int] = []
+    witness = _LoopWitness()
 
     def _blocking(seen: list[int], result: Any) -> Any:
         def _slow(*args: Any, **kwargs: Any) -> Any:
             seen.append(threading.get_ident())
-            time.sleep(_BLOCK_SECONDS)
+            witness.block()
             return result
 
         return _slow
@@ -237,17 +289,16 @@ def test_the_memory_note_builders_run_off_the_event_loop(
     monkeypatch.setattr(corpus, "load_notes", _blocking(reads, []))
     monkeypatch.setattr(jobs, "supersede_updates", _blocking(pairings, []))
 
-    stall_ms, loop_thread = _worst_loop_stall(getattr(memory_jobs, activity_name))
+    loop_thread = witness.run(getattr(memory_jobs, activity_name))
 
     assert threads, "the clustering never ran"
     assert reads, "the corpus was never read, so the retirement pass was not exercised"
     assert pairings, "the retirement pairing never ran"
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"{activity_name} held the worker's loop for {stall_ms:.1f} ms of a "
-        f"{_BLOCK_SECONDS * 1000:.0f} ms build"
+    assert witness.loop_stayed_free(), (
+        f"{activity_name} held the worker's loop while it built its notes"
     )
     for stage, seen in (("clustering", threads), ("corpus read", reads), ("pairing", pairings)):
-        assert all(thread not in loop_thread for thread in seen), (
+        assert all(thread != loop_thread for thread in seen), (
             f"{activity_name} ran its {stage} on the event loop"
         )
 
@@ -262,8 +313,8 @@ def _drop_directory(root: Any, files: int, payload: dict[str, Any]) -> Any:
 
 
 #: How many export files each scan below reads. Three, because the block is injected per file
-#: rather than measured off real parsing: what is being asserted is that the *scan* leaves the loop
-#: schedulable, and one file would not distinguish a threaded scan from a lucky yield.
+#: rather than measured off real parsing: what is being asserted is that the loop answers during
+#: *every* file's work, and one file would not distinguish a threaded scan from a lucky yield.
 _EXPORT_FILES = 3
 
 
@@ -274,7 +325,7 @@ def test_the_eln_json_adapter_scans_its_drop_directory_off_the_event_loop(
 
     The glob, reads and parses ran as one block on the worker loop that also carries heartbeats and
     health endpoints, so a large corpus starves the heartbeat. The per-file cost is injected, so the
-    assertion is the loop stall, not disk speed.
+    assertion is whether the loop answers during it, not disk speed.
     """
     import chemclaw.ingest.eln.json_adapter as json_adapter
 
@@ -289,26 +340,24 @@ def test_the_eln_json_adapter_scans_its_drop_directory_off_the_event_loop(
         },
     )
     threads: list[int] = []
+    witness = _LoopWitness()
     real = json_adapter._parse_timestamp
 
     def _slow(*args: Any, **kwargs: Any) -> Any:
         threads.append(threading.get_ident())
-        time.sleep(_BLOCK_SECONDS / _EXPORT_FILES)
+        witness.block()
         return real(*args, **kwargs)
 
     monkeypatch.setattr(json_adapter, "_parse_timestamp", _slow)
     adapter = json_adapter.JsonExportAdapter(str(tmp_path))
 
-    stall_ms, loop_thread = _worst_loop_stall(
-        lambda: adapter.fetch_new_entries(datetime(2020, 1, 1, tzinfo=UTC))
-    )
+    loop_thread = witness.run(lambda: adapter.fetch_new_entries(datetime(2020, 1, 1, tzinfo=UTC)))
 
     assert len(threads) == _EXPORT_FILES, "the drop directory was never read"
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"the ELN adapter held the worker's loop for {stall_ms:.1f} ms of a "
-        f"{_BLOCK_SECONDS * 1000:.0f} ms directory scan"
+    assert witness.loop_stayed_free(), (
+        "the ELN adapter held the worker's loop while it scanned its drop directory"
     )
-    assert all(thread not in loop_thread for thread in threads), (
+    assert all(thread != loop_thread for thread in threads), (
         "the ELN adapter read its drop directory on the event loop"
     )
 
@@ -325,26 +374,24 @@ def test_the_ord_adapter_scans_its_drop_directory_off_the_event_loop(
         {"reaction_id": "r", "provenance": {"record_created": {"time": {"value": "2026-01-01"}}}},
     )
     threads: list[int] = []
+    witness = _LoopWitness()
     real = ord_adapter._created_at
 
     def _slow(*args: Any, **kwargs: Any) -> Any:
         threads.append(threading.get_ident())
-        time.sleep(_BLOCK_SECONDS / _EXPORT_FILES)
+        witness.block()
         return real(*args, **kwargs)
 
     monkeypatch.setattr(ord_adapter, "_created_at", _slow)
     adapter = ord_adapter.OrdJsonAdapter(str(tmp_path))
 
-    stall_ms, loop_thread = _worst_loop_stall(
-        lambda: adapter.fetch_new_entries(datetime(2020, 1, 1, tzinfo=UTC))
-    )
+    loop_thread = witness.run(lambda: adapter.fetch_new_entries(datetime(2020, 1, 1, tzinfo=UTC)))
 
     assert len(threads) == _EXPORT_FILES, "the drop directory was never read"
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"the ORD adapter held the worker's loop for {stall_ms:.1f} ms of a "
-        f"{_BLOCK_SECONDS * 1000:.0f} ms directory scan"
+    assert witness.loop_stayed_free(), (
+        "the ORD adapter held the worker's loop while it scanned its drop directory"
     )
-    assert all(thread not in loop_thread for thread in threads), (
+    assert all(thread != loop_thread for thread in threads), (
         "the ORD adapter read its drop directory on the event loop"
     )
 
@@ -362,23 +409,23 @@ def test_the_commitment_export_is_read_off_the_event_loop(
         {"commitments": [{"external_id": "c", "title": "t", "owner": "o"}]},
     )
     threads: list[int] = []
+    witness = _LoopWitness()
 
     def _slow(*args: Any, **kwargs: Any) -> Any:
         threads.append(threading.get_ident())
-        time.sleep(_BLOCK_SECONDS / _EXPORT_FILES)
+        witness.block()
         return Commitment(*args, **kwargs)
 
     monkeypatch.setattr(json_export, "Commitment", _slow)
     source = json_export.JsonCommitmentExport(name="portfolio", path=str(tmp_path))
 
-    stall_ms, loop_thread = _worst_loop_stall(lambda: source.fetch_commitments(None))
+    loop_thread = witness.run(lambda: source.fetch_commitments(None))
 
     assert len(threads) == _EXPORT_FILES, "the export was never read"
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"the commitment export held the worker's loop for {stall_ms:.1f} ms of a "
-        f"{_BLOCK_SECONDS * 1000:.0f} ms read"
+    assert witness.loop_stayed_free(), (
+        "the commitment export held the worker's loop while it was read"
     )
-    assert all(thread not in loop_thread for thread in threads), (
+    assert all(thread != loop_thread for thread in threads), (
         "the commitment export was read on the event loop"
     )
 
@@ -401,10 +448,11 @@ def test_the_bo_activities_fit_their_surrogate_off_the_event_loop(
     )
 
     threads: list[int] = []
+    witness = _LoopWitness()
 
     def _slow(*args: Any, **kwargs: Any) -> list[Candidate]:
         threads.append(threading.get_ident())
-        time.sleep(_BLOCK_SECONDS / 2)
+        witness.block()
         return [Candidate(params={"t": 1.0 * len(threads)})]
 
     monkeypatch.setattr(activities, "initial_candidates", _slow)
@@ -422,13 +470,11 @@ def test_the_bo_activities_fit_their_surrogate_off_the_event_loop(
         await activities.propose_initial(problem, 3, 1)
         await activities.propose_next(problem, observations, 1, 1)
 
-    stall_ms, loop_thread = _worst_loop_stall(_both)
+    loop_thread = witness.run(_both)
 
     assert len(threads) == 2, "neither BoFire call ran"
-    assert stall_ms < _BLOCK_SECONDS * 1000 / 2, (
-        f"the campaign held its loop for {stall_ms:.1f} ms of a {_BLOCK_SECONDS * 1000:.0f} ms fit"
-    )
-    assert all(thread not in loop_thread for thread in threads), (
+    assert witness.loop_stayed_free(), "the campaign held its loop while it fitted its surrogate"
+    assert all(thread != loop_thread for thread in threads), (
         "the campaign fitted its surrogate on the event loop"
     )
 

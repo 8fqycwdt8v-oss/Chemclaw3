@@ -660,6 +660,23 @@ def test_deleting_a_session_clears_every_table_it_reaches_and_no_one_elses() -> 
                         "VALUES (%s, 'member', now() + interval '1 minute')",
                         (session_id,),
                     )
+                    # A running-job row and a person's filing of the conversation
+                    # (`infra/sql/137_job_launches.sql`, `138_projects.sql`).
+                    await cur.execute(
+                        "INSERT INTO job_launches (job_id, session_id, actor, kind) "
+                        "VALUES (%s, %s, 'member', 'calc')",
+                        (f"launch-{session_id}", session_id),
+                    )
+                    await cur.execute(
+                        "INSERT INTO projects (id, owner, name) VALUES (%s, 'member', 'p') "
+                        "ON CONFLICT DO NOTHING",
+                        (f"project-{session_id}",),
+                    )
+                    await cur.execute(
+                        "INSERT INTO session_placement (actor, session_id, project_id) "
+                        "VALUES ('member', %s, %s)",
+                        (session_id, f"project-{session_id}"),
+                    )
                     # A request from another replica to the session's turn, with a frame in
                     # transit (`infra/sql/121_session_turn_remotes.sql`); the frame cascades.
                     await cur.execute(

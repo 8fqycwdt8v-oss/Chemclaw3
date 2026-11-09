@@ -541,3 +541,68 @@ def test_the_plans_identity_moves_with_its_declaration_and_not_with_its_progress
         [_step("write up what we know", "watch_for", "record_knowledge_note")]
     ) == (plan_identity(widened))
     assert plan_identity([]) is None, "the empty plan is a constant every session shares"
+
+
+def test_a_gated_agent_is_told_the_plan_card_comes_from_write_todos() -> None:
+    """Under `plan_only` the model is told to propose work with `write_todos` and stop.
+
+    Live Haiku 5.5 under the gated `computation` profile wrote its plan as prose ("Shall I go ahead
+    with this plan?") and never called `write_todos`, so the chemist got no Approve card; one of
+    four live attempts produced one (kind e2e 03, 2026-11-05). Owner decision 2026-11-06: it should
+    show the card. The paragraph rides on the todo middleware's system prompt, gated or not by
+    `plan_gate.gate_applies`, so an `execute` agent is never told to wait for an approval it does
+    not need.
+    """
+    from chemclaw.agent.plan_scope import GATE_GUIDANCE
+
+    gated = ScopedTodoListMiddleware(gated=True)
+    ungated = ScopedTodoListMiddleware()
+    assert GATE_GUIDANCE in gated.system_prompt
+    assert GATE_GUIDANCE not in ungated.system_prompt
+    assert "write_todos" in GATE_GUIDANCE
+    # Everything the ungated prompt says, the gated one still says first.
+    assert gated.system_prompt.startswith(ungated.system_prompt)
+
+
+@pytest.mark.parametrize(("autonomy", "told"), [("plan_only", True), ("execute", False)])
+def test_the_agent_builder_tells_only_a_gated_profile(
+    monkeypatch: pytest.MonkeyPatch, autonomy: str, told: bool
+) -> None:
+    """The builder passes `gate_applies(profile)`: the deployment's autonomy decides."""
+    from chemclaw.agent import langgraph_agent
+    from chemclaw.agent.plan_scope import GATE_GUIDANCE
+    from chemclaw.agent.profiles import AgentProfile
+
+    monkeypatch.setattr(settings, "harness_enabled", True)
+    monkeypatch.setattr(settings, "harness_autonomy", autonomy)
+    middleware = langgraph_agent._harness_middleware(AgentProfile(name="default"))
+    todo = next(m for m in middleware if isinstance(m, ScopedTodoListMiddleware))
+    assert (GATE_GUIDANCE in todo.system_prompt) is told
+
+
+def test_the_shipped_computation_profile_carries_the_card_guidance_and_can_write_a_plan() -> None:
+    """Where the prose plan was seen (`computation`, live e2e 03), the text and the tool both reach.
+
+    The profile narrows its tools with an allow-list that does not name `write_todos`, and a
+    narrowed profile refuses undeclared writes; neither may take the plan-writing tool away, or no
+    wording could raise the card.
+    """
+    from chemclaw.agent import langgraph_agent
+    from chemclaw.agent.plan_gate import gate_applies
+    from chemclaw.agent.plan_scope import GATE_GUIDANCE
+    from chemclaw.agent.profile_discovery import load_profiles
+    from chemclaw.agent.profiles import get_profile
+    from chemclaw.agent.tool_authz import undeclared_write_refusal
+
+    load_profiles()
+    profile = get_profile("computation")
+    assert gate_applies(profile), "the computation profile is meant to run plan_only"
+    todo = next(
+        m
+        for m in langgraph_agent._harness_middleware(profile)
+        if isinstance(m, ScopedTodoListMiddleware)
+    )
+    assert GATE_GUIDANCE in todo.system_prompt
+    assert "write_todos" in [tool.name for tool in todo.tools]
+    assert profile.tool_names is not None and "write_todos" not in profile.tool_names
+    assert undeclared_write_refusal("write_todos", frozenset(profile.tool_names)) is None

@@ -334,8 +334,12 @@ def test_no_fallback_configured_returns_the_model_itself(monkeypatch: pytest.Mon
     _openai_endpoint(monkeypatch)
     monkeypatch.setattr(settings, "llm_fallback_base_url", "")
 
+    from langchain_openai import ChatOpenAI
+
     model = provider.build_chat_model()
-    assert type(model).__name__ == "ChatOpenAI"
+    # A `ChatOpenAI` (the gateway subclass that adds prompt-cache markers), not a wrapper.
+    assert isinstance(model, ChatOpenAI)
+    assert not hasattr(model, "fallbacks")
 
 
 def test_a_configured_fallback_wraps_the_model_and_reuses_the_primarys_model_and_key(

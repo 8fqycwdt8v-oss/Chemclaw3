@@ -96,6 +96,85 @@ def checkpointer_statements_waiting() -> float:
     return float(_statements_waiting)
 
 
+#: The widest integers `ormsgpack` writes: the int64 floor and the uint64 ceiling. A Python `int`
+#: has no such bound, and a tool can return one (`2**100`, an exact factorial).
+_MSGPACK_INT_MIN = -(2**63)
+_MSGPACK_INT_MAX = 2**64 - 1
+#: How deep the number walk goes before it leaves a value as it found it. State is a few levels of
+#: messages, dicts and lists; the bound only keeps a self-referencing object from looping.
+_NARROW_MAX_DEPTH = 32
+
+
+def _narrow_numbers(value: Any, depth: int = 0) -> Any:
+    """`value` with each number msgpack cannot write replaced by one it can, else `value` itself.
+
+    An integer outside int64/uint64 becomes its decimal text, which is exact (a float would round
+    it), and a numpy scalar becomes the Python number it holds. Containers and pydantic models
+    (every message type) are rebuilt only along the path to a number that changed, so a value that
+    needed nothing is returned as the same object and the caller can tell.
+
+    Args:
+        value: Anything a LangGraph channel holds.
+        depth: The current recursion depth; callers leave it at 0.
+
+    Returns:
+        The narrowed value, or `value` when nothing in it needed narrowing.
+    """
+    if depth > _NARROW_MAX_DEPTH:
+        return value
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value if _MSGPACK_INT_MIN <= value <= _MSGPACK_INT_MAX else str(value)
+    try:
+        import numpy as np
+
+        if isinstance(value, np.generic):
+            return _narrow_numbers(value.item(), depth + 1)
+    except ImportError:  # pragma: no cover - numpy ships with the chemistry stack
+        pass
+    if isinstance(value, dict):
+        items = {k: _narrow_numbers(v, depth + 1) for k, v in value.items()}
+        return value if all(items[k] is value[k] for k in value) else items
+    if isinstance(value, (list, tuple)):
+        rebuilt = [_narrow_numbers(v, depth + 1) for v in value]
+        if all(a is b for a, b in zip(rebuilt, value, strict=True)):
+            return value
+        return type(value)(rebuilt) if type(value) in (list, tuple) else rebuilt
+    model_fields = getattr(type(value), "model_fields", None)
+    if model_fields and callable(getattr(value, "model_copy", None)):
+        update = {}
+        for name in model_fields:
+            old = getattr(value, name, None)
+            new = _narrow_numbers(old, depth + 1)
+            if new is not old:
+                update[name] = new
+        return value.model_copy(update=update) if update else value
+    return value
+
+
+class _NarrowingSerde(JsonPlusSerializer):
+    """The checkpoint serializer, which also stores a result wider than msgpack can write.
+
+    `ormsgpack` writes integers only up to 64 bits, and the MCP adapter keeps a server's
+    `structuredContent` in `ToolMessage.artifact` as parsed JSON, so a `run_python` answer of
+    `2**100` made the saver raise `Type is not msgpack serializable: ToolMessage` and the whole turn
+    end as an "internal error" (2026-11-04 live run). The first attempt is the stock one, so nothing
+    that already serialized changes; only on a `TypeError` are numbers narrowed (`_narrow_numbers`)
+    and the write retried. A value that fails for any other reason fails again and raises.
+    """
+
+    def dumps_typed(self, obj: Any) -> tuple[str, bytes]:
+        """Serialize `obj`, retrying once with out-of-range numbers made representable."""
+        try:
+            return super().dumps_typed(obj)
+        except TypeError:
+            narrowed = _narrow_numbers(obj)
+            if narrowed is obj:
+                raise
+            return super().dumps_typed(narrowed)
+
+
 def _strict_serde() -> JsonPlusSerializer:
     """The checkpoint serializer, pinned to reject import-by-name deserialization.
 
@@ -103,9 +182,9 @@ def _strict_serde() -> JsonPlusSerializer:
     `checkpoint_blobs` row (writable by the app role) would execute code on resume.
     `allowed_msgpack_modules=None` restricts it to `SAFE_MSGPACK_TYPES`; legitimate channels use the
     typed/JSON path and still round-trip. `tests/test_upstream_surface.py` pins upstream's
-    permissive default.
+    permissive default. Writing is `_NarrowingSerde`'s: reading is unchanged.
     """
-    return JsonPlusSerializer(allowed_msgpack_modules=None)
+    return _NarrowingSerde(allowed_msgpack_modules=None)
 
 
 def _initialization_lock() -> asyncio.Lock:

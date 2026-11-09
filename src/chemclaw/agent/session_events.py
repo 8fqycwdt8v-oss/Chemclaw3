@@ -21,6 +21,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from chemclaw.agent.job_launches import EndedState, close_launches
 from chemclaw.core import db
 from chemclaw.core.config import settings
 
@@ -52,6 +53,10 @@ _CLAIM_KINDS = (
 _RESTORE = "UPDATE session_events SET consumed_at = NULL WHERE id = %s"
 
 
+# The push-back kinds that say a job has ended, and how.
+_ENDS_A_JOB: dict[str, EndedState] = {"job_completed": "completed", "job_failed": "failed"}
+
+
 class SessionEvent(BaseModel):
     """One push-back notification for a session (e.g. a completed job's result)."""
 
@@ -73,15 +78,23 @@ async def record_session_event(
     *,
     dedupe_key: str | None = None,
     dsn: str | None = None,
+    run_id: str = "",
 ) -> None:
     """Append a push-back event for `session_id` (called from the job side).
 
     `dedupe_key` is the writer's deterministic identity for this event; with it set, a retried
-    insert is a no-op. `None` (non-retrying writers) appends unconditionally.
+    insert is a no-op. `None` (non-retrying writers) appends unconditionally. `run_id` is the run
+    of the job this event reports on, when the writer is that run's own activity: the launches the
+    event closes are limited to it.
     """
     async with db.connection(_dsn(dsn)) as conn:
         await conn.execute(_INSERT, (session_id, kind, Jsonb(payload or {}), dedupe_key))
         await conn.commit()
+    ended = _ENDS_A_JOB.get(kind)
+    job_id = (payload or {}).get("job_id")
+    if ended is not None and isinstance(job_id, str):
+        # A job's outcome is also the end of its launch, for every conversation that asked for it.
+        await close_launches(job_id, ended, run_id=run_id, dsn=dsn)
 
 
 async def claim_unconsumed(
