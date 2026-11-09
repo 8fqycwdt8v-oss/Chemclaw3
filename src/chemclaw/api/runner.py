@@ -97,6 +97,7 @@ from chemclaw.core.logging import log_event
 from chemclaw.core.metrics import METRICS
 from chemclaw.core.metrics_bridge import degraded
 from chemclaw.core.model_prose import ModelProse
+from chemclaw.core.result_handle import without_leaked_handles
 from chemclaw.core.session_context import (
     reset_current_session_id,
     set_current_session_id,
@@ -791,8 +792,12 @@ class _TurnLedger:
 
     @property
     def answer_text(self) -> str:
-        """The supervisor's own prose, which is both the answer and what the transcript stores."""
-        return "".join(self.answer_parts)
+        """The supervisor's own prose, which is both the answer and what the transcript stores.
+
+        Without the result handles the model quoted (`core.result_handle.without_leaked_handles`):
+        the streamed tokens are the model's words, the answer a chemist keeps is not.
+        """
+        return without_leaked_handles("".join(self.answer_parts))
 
     @property
     def ttft_seconds(self) -> float | None:
