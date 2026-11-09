@@ -866,6 +866,35 @@ the measured time longer.
       (temporary server, shutdown checkpoint, restart) outlasts that on a busy host, and the job then
       fails before any test runs ("the service 'postgres' is unhealthy", seen in the `check` and
       `replicas` jobs). 30 s start period and 36 retries, in `ci.yml` (both jobs) and `mutants.yml`.
-- [ ] Full-suite runs of `main` after the merge: three consecutive green `check` jobs.
+- [x] `test_templates` (two independent steps overlap): step 1 s → 2 s; the elapsed bound had about a
+      second of slack over the fault. `peak == 2` still proves the overlap deterministically.
+- Full-suite samples of `main` on the merge commit: 1 green, 2 green, 3 red. The third failed on
+  the `test_templates` bound above and on two workers killed from outside (no pytest-timeout line).
+  The next `main` run then failed on Docker itself ("context deadline exceeded", container exec
+  errors). Both look like a starved shared VM: `chemclaw-control-plane` (the kind cluster) held 6.3 GB
+  and Paperless's web server 1.7 GB of its 13.7 GB while CI ran three coverage-traced workers.
 - Not touched, no failure on current code: `test_hot_path_caching` (one `/readyz` "deployment
   refused", 11-02), `test_retention` batch size, `test_withheld_write_tools` cwd check.
+
+## CI: main red after the image-modes merge and a starved runner (2026-11-08)
+
+Source: `main`'s `ci.yml` runs 826, 831 and 836 (last green 740). No code under test changed in
+between; the failures are one stale test and three host-load shapes.
+
+- [x] `test_knowledge` askpass: the Containerfile's `COPY` gained `--chmod=0755` (image-modes), and
+      the test still matched the plain string. It now matches the instruction with any flags; the
+      mode itself stays pinned by `test_containerfile_modes`.
+- [x] `test_event_loop_offload`: the injected-block tests bounded the worst loop stall at half a
+      one-second block, and a starved runner stalled two workers at once (600, 516 and 1757 ms, the
+      last longer than the whole block). The stubs now ask the loop to run a callback and wait for
+      it, so "the loop stayed free" is an event: an inline call or a loop that waits synchronously
+      on a worker still fails (both mutations watched failing), scheduling noise cannot.
+      The digest's matching blocks the same way, which the old test did not cover.
+- [x] Postgres service: the image's init server gave up its shutdown after `pg_ctl`'s default
+      60 s ("server does not shut down", run 826 `replicas`). `PGCTLTIMEOUT=150` in `ci.yml` (both
+      jobs) and `mutants.yml`, inside the existing health window.
+- [x] `make type` on `main`: `test_chart_rate_limit_burst` returned `Any` from a typed helper
+      (merged after the last run); annotated.
+- Not touched: run 831's `replicas` test timeouts (a 123 s Postgres checkpoint write; the cause is
+  the kind node's CPU, capped in #753), the hub-expansion and substructure-verify stall bounds
+  (they time real work, so the witness does not fit).

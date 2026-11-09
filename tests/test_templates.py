@@ -1680,7 +1680,7 @@ def _concurrency_probe(run_id: str, steps: list[dict[str, Any]]) -> tuple[float,
 
 #: Long enough that two overlapping steps are distinguishable from two sequential ones against
 #: Temporal's own dispatch latency, short enough to keep the suite honest about its runtime.
-_STEP_SECONDS = 1.0
+_STEP_SECONDS = 2.0
 
 
 def test_two_steps_that_do_not_read_each_other_run_at_the_same_time() -> None:
@@ -1699,7 +1699,9 @@ def test_two_steps_that_do_not_read_each_other_run_at_the_same_time() -> None:
     )
 
     assert peak == 2, f"the two independent steps never overlapped (peak in flight: {peak})"
-    assert elapsed < _STEP_SECONDS * 2, f"two 1s steps took {elapsed:.2f}s — they serialised"
+    assert elapsed < _STEP_SECONDS * 2, (
+        f"two {_STEP_SECONDS:g}s steps took {elapsed:.2f}s — they serialised"
+    )
     # And the results are still keyed and complete, which is what a wave must not cost.
     assert result.steps["a"] == {"ran": "a"}
     assert result.steps["b"] == {"ran": "b"}
