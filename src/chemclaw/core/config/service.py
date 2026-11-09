@@ -218,6 +218,52 @@ class ServiceSettings(BaseSettings):
     # "not ready" is answered quickly; well under the kubelet's probe timeout.
     service_readiness_db_timeout_seconds: float = Field(default=2.0, gt=0)
 
+    # Projects and the activity feed (`GET /activity`, `GET /activity/stream`). Project id and name
+    # lengths stay fixed (`agent/projects.py`): they are the OpenAPI `maxLength` of the published
+    # contract, which an environment variable must not change.
+    # Most projects one person may hold; a create past it is 409. Folders for a sidebar, not a
+    # catalogue.
+    projects_max_per_user: int = Field(default=200, ge=1)
+    # How far back `jobs_finished` looks when the caller names no `since`. Capped by the maximum
+    # window below.
+    activity_default_window_seconds: float = Field(default=3600.0, gt=0)
+    # The furthest back `since` may reach; an older value is clamped, not refused, so a client
+    # closed for a weekend asks the same question as one closed for an hour.
+    activity_max_window_seconds: float = Field(default=604_800.0, gt=0)
+    # How long one user stream stays open. The caller's identity and roles are read once, when it
+    # opens, so it ends with a retryable error frame at this age and the reconnect authenticates
+    # afresh: a person who left a group or whose token was revoked is cut off within this time.
+    activity_stream_max_seconds: float = Field(default=900.0, gt=0)
+    # A stream poll in this many reconciles the actor's open launches against Temporal; under the
+    # per-run interval below, so most passes ask nothing.
+    activity_reconcile_every_polls: int = Field(default=10, ge=1)
+    # How many ids/sequence values behind the cursor a poll re-reads (a value is assigned before its
+    # row commits, so a lower one can become visible after a higher one). The page size of one read
+    # (2x) and how far a resume cursor may lag the tail (10x) derive from it, so both stay above it.
+    activity_changes_lookback: int = Field(default=200, ge=1)
+    # Most sessions a snapshot examines by recency (older ones still count when the person has
+    # something queued or a job of their own in the window), and most job rows reported per session.
+    activity_snapshot_max_sessions: int = Field(default=200, ge=1)
+    activity_snapshot_max_jobs_per_session: int = Field(default=20, ge=1)
+    # Most open runs one `open_runs` read returns: enough that runs the reconcile has just asked
+    # about do not hide the ones it has not, few enough to read cheaply.
+    activity_open_runs_max: int = Field(default=50, ge=1)
+    # Questions one stream connection remembers the reported state of (an LRU: forgetting one costs
+    # a repeated frame, not memory).
+    activity_awaiting_reported_max: int = Field(default=1024, ge=1)
+    # Job-launch reconcile: how long an open row is trusted before Temporal is asked about it (past
+    # the time a wrapper workflow takes to write its record), the most runs asked per pass, the
+    # bound on one status call (and so on a whole pass), and the least time between two asks about
+    # one run.
+    launch_reconcile_after_seconds: float = Field(default=120.0, gt=0)
+    launch_reconcile_max_per_pass: int = Field(default=5, ge=1)
+    launch_reconcile_timeout_seconds: float = Field(default=3.0, gt=0)
+    launch_reconcile_interval_seconds: float = Field(default=60.0, ge=0)
+    # Runs a process remembers as recently asked about; above what a busy deployment holds open at
+    # once, so a pass does not forget a run before its interval is up. Per process, so N replicas
+    # ask Temporal about one run up to N times per interval.
+    launch_checked_runs_max: int = Field(default=16_384, ge=1)
+
     @field_validator("service_cors_origins")
     @classmethod
     def _no_wildcard_origin(cls, value: str) -> str:

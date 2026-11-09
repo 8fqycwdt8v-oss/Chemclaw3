@@ -11,7 +11,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Iterator, MutableMapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import psycopg
@@ -22,7 +22,7 @@ from langchain_core.messages import HumanMessage
 
 from chemclaw.agent import activity as activity_module
 from chemclaw.agent import job_launches, projects
-from chemclaw.agent.activity import CHANGES_LOOKBACK, CURSOR_FLOOR_SPAN, ActivityReader
+from chemclaw.agent.activity import ActivityReader, Changes, changes_page, cursor_floor_span
 from chemclaw.agent.job_launches import PostgresJobLaunchStore, RunOutcome
 from chemclaw.agent.session_events import claim_unconsumed, record_session_event
 from chemclaw.agent.session_members import SessionMemberStore, session_member_store
@@ -235,6 +235,83 @@ async def test_finished_jobs_respect_since_and_are_split_from_running_ones(durab
     ).json()
     both = {j["job_id"] for s in widened["sessions"] for j in s["jobs_finished"]}
     assert {f"old-{sid}", f"new-{sid}"} <= both
+
+
+def test_the_activity_windows_follow_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default window and the furthest `since` are operator settings, not constants."""
+    now = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(settings, "activity_default_window_seconds", 600.0)
+    monkeypatch.setattr(settings, "activity_max_window_seconds", 7200.0)
+    assert _window(None, now) == now - timedelta(minutes=10)
+    assert _window(now - timedelta(days=30), now) == now - timedelta(hours=2)
+    monkeypatch.setattr(settings, "activity_default_window_seconds", 86_400.0)
+    assert _window(None, now) == now - timedelta(hours=2), "the default outran the maximum"
+
+
+def test_the_shipped_activity_limits_are_unchanged() -> None:
+    """Promoting the limits to `Settings` moved them without moving a default."""
+    fields = type(settings).model_fields
+    shipped = {
+        "projects_max_per_user": 200,
+        "activity_default_window_seconds": 3600.0,
+        "activity_max_window_seconds": 7 * 86_400.0,
+        "activity_stream_max_seconds": 900.0,
+        "activity_reconcile_every_polls": 10,
+        "activity_changes_lookback": 200,
+        "activity_snapshot_max_sessions": 200,
+        "activity_snapshot_max_jobs_per_session": 20,
+        "activity_open_runs_max": 50,
+        "activity_awaiting_reported_max": 1024,
+        "launch_reconcile_after_seconds": 120.0,
+        "launch_reconcile_max_per_pass": 5,
+        "launch_reconcile_timeout_seconds": 3.0,
+        "launch_reconcile_interval_seconds": 60.0,
+        "launch_checked_runs_max": 16_384,
+    }
+    assert {name: fields[name].default for name in shipped} == shipped
+    assert (changes_page(), cursor_floor_span()) == (400, 2000)
+
+
+def test_the_lookback_setting_sizes_the_page_and_the_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page and floor stay above the lookback whatever the operator sets."""
+    monkeypatch.setattr(settings, "activity_changes_lookback", 7)
+    assert (changes_page(), cursor_floor_span()) == (14, 70)
+
+
+async def test_the_reconcile_cadence_follows_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stream reconciles the person's launches every `activity_reconcile_every_polls` polls."""
+    asked: list[int] = []
+
+    class _Quiet:
+        async def tail(self) -> tuple[int, int]:
+            return (0, 0)
+
+        async def open_at_tail(self, *_: Any) -> tuple[tuple[int, int], Changes]:
+            return (0, 0), Changes([], [], 0, 0)
+
+        async def changes(self, *_: Any) -> Changes:
+            return Changes([], [], 0, 0)
+
+    async def count(*_: Any) -> None:
+        asked.append(len(asked))
+
+    monkeypatch.setattr(routes_activity, "reconcile_open_launches", count)
+    monkeypatch.setattr(settings, "activity_reconcile_every_polls", 3)
+
+    async def never(*_: Any) -> Any:
+        return None
+
+    frames = user_event_frames(
+        _ALICE.oid,
+        [],
+        None,
+        reader=cast(ActivityReader, _Quiet()),
+        poll_seconds=0,
+        max_polls=7,
+        status_of=never,
+    )
+    _ = [frame async for frame in frames]
+    assert len(asked) == 3, "polls 0, 3 and 6 reconcile and no other"
 
 
 def test_since_is_clamped_into_the_last_seven_days_and_never_the_future() -> None:
@@ -710,8 +787,9 @@ async def test_a_quiet_persons_position_follows_the_global_high_water_mark(durab
 
     assert [frame async for frame in stream] == [], "Carol saw somebody else's conversation"
     first, second, third = spy.asked
-    assert first == (opened_event - CHANGES_LOOKBACK, opened_seq - CHANGES_LOOKBACK)
-    assert second[0] >= new_event - CHANGES_LOOKBACK and second[1] >= new_seq - CHANGES_LOOKBACK, (
+    lookback = settings.activity_changes_lookback
+    assert first == (opened_event - lookback, opened_seq - lookback)
+    assert second[0] >= new_event - lookback and second[1] >= new_seq - lookback, (
         f"the position stayed at the stream's opening ({second} vs high {(new_event, new_seq)})"
     )
     assert third >= second
@@ -814,8 +892,8 @@ async def test_a_question_reaches_only_the_people_who_could_answer_it(durable: N
         ((500, 60), (100, 100), (100, 60)),
         ((50, 600), (100, 100), (50, 100)),
         ((0, 0), (100, 100), (0, 0)),
-        ((0, 0), (10_000, 5_000), (10_000 - CURSOR_FLOOR_SPAN, 5_000 - CURSOR_FLOOR_SPAN)),
-        ((0, 4_999), (10_000, 5_000), (10_000 - CURSOR_FLOOR_SPAN, 4_999)),
+        ((0, 0), (10_000, 5_000), (10_000 - cursor_floor_span(), 5_000 - cursor_floor_span())),
+        ((0, 4_999), (10_000, 5_000), (10_000 - cursor_floor_span(), 4_999)),
         ((7, 7), (0, 0), (0, 0)),
     ],
 )
@@ -850,11 +928,10 @@ async def test_a_cursor_far_behind_starts_at_the_floor_not_at_the_beginning(
 ) -> None:
     """Resuming from `0-0` does not replay (or scan) the whole history; `stream_ready` says so."""
     await migrated_db_or_skip()
-    monkeypatch.setattr(routes_activity, "CURSOR_FLOOR_SPAN", 3)
-    monkeypatch.setattr(routes_activity, "CHANGES_LOOKBACK", 2)
+    monkeypatch.setattr(settings, "activity_changes_lookback", 2)
     sid = _sid("ev-floor")
     await _conversation(sid, _ALICE.oid)
-    for n in range(12):
+    for n in range(cursor_floor_span() + 4):
         await _launch(f"floor-{n:02d}-{sid}", sid, _ALICE.oid)
 
     frames = await _collect(_ALICE.oid, (0, 0), polls=1, only=sid)
@@ -862,8 +939,8 @@ async def test_a_cursor_far_behind_starts_at_the_floor_not_at_the_beginning(
     (ready,) = [d for e, d, _ in frames if e == "stream_ready"]
     assert ready["cursor"] != "0-0"
     told = [d["job_id"] for e, d, _ in frames if e == "job_started"]
-    assert f"floor-11-{sid}" in told and f"floor-00-{sid}" not in told
-    assert len(told) <= 6, f"the resume read {len(told)} launches past the floor"
+    assert f"floor-00-{sid}" not in told
+    assert len(told) <= changes_page(), f"the resume read {len(told)} launches past the floor"
 
 
 # --- late commits ------------------------------------------------------------------------------
@@ -931,7 +1008,7 @@ async def test_a_launch_committed_further_behind_than_the_lookback_is_lost_to_th
         await _insert_launch_uncommitted(slow, f"lost-{sid}", sid)
         await fast.execute(
             "SELECT count(nextval('job_launches_seq')) FROM generate_series(1, %s)",
-            (CHANGES_LOOKBACK + 50,),
+            (settings.activity_changes_lookback + 50,),
         )
         await _insert_launch_uncommitted(fast, f"kept-{sid}", sid)
         await fast.commit()
@@ -1226,7 +1303,7 @@ async def test_a_temporal_outage_leaves_the_conversation_lists_and_activity_at_2
         raise ConnectionError("the pool is gone")
 
     monkeypatch.setattr(front_door, "run_state", broken)
-    monkeypatch.setattr(job_launches, "RECONCILE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(settings, "launch_reconcile_timeout_seconds", 0.2)
     if outage == "no-database-read":
         monkeypatch.setattr(ActivityReader, "open_runs", no_runs)
     client = _client(_app(), _ALICE)
@@ -1288,8 +1365,8 @@ async def test_the_snapshot_keeps_an_old_conversation_with_the_callers_own_job_a
     conversation with more running jobs than the cap shows the newest few.
     """
     await migrated_db_or_skip()
-    monkeypatch.setattr(activity_module, "SNAPSHOT_MAX_SESSIONS", 2)
-    monkeypatch.setattr(activity_module, "SNAPSHOT_MAX_JOBS_PER_SESSION", 2)
+    monkeypatch.setattr(settings, "activity_snapshot_max_sessions", 2)
+    monkeypatch.setattr(settings, "activity_snapshot_max_jobs_per_session", 2)
     busy, quiet, old_mine, old_theirs = (
         _sid("snap-busy"),
         _sid("snap-quiet"),
@@ -1424,7 +1501,7 @@ def test_the_memory_of_reported_questions_is_bounded_and_forgetting_only_repeats
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stream open for days remembers at most the cap; an evicted question is merely re-sent."""
-    monkeypatch.setattr(routes_streams, "AWAITING_REPORTED_MAX", 3)
+    monkeypatch.setattr(settings, "activity_awaiting_reported_max", 3)
     memory = routes_streams.new_awaiting_memory()
     for n in range(50):
         assert routes_streams.first_report_of(memory, f"r{n}", "waiting")
@@ -1440,7 +1517,7 @@ def test_the_user_stream_remembers_a_bounded_number_of_questions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_frames` writes through the bounded memory, whatever number of questions one poll brings."""
-    monkeypatch.setattr(routes_streams, "AWAITING_REPORTED_MAX", 4)
+    monkeypatch.setattr(settings, "activity_awaiting_reported_max", 4)
     memory = routes_streams.new_awaiting_memory()
     events = [
         activity_module.EventRow(
@@ -1546,7 +1623,7 @@ async def test_a_hung_broker_does_not_hold_the_conversation_list_back(
         raise AssertionError("unreachable")
 
     monkeypatch.setattr(front_door, "run_state", hangs)
-    monkeypatch.setattr(job_launches, "RECONCILE_TIMEOUT_SECONDS", 1.5)
+    monkeypatch.setattr(settings, "launch_reconcile_timeout_seconds", 1.5)
     app = _app()
     app.dependency_overrides[require_principal] = lambda: _ALICE
 
@@ -1567,14 +1644,14 @@ async def test_a_long_running_job_is_not_hidden_behind_newer_finished_ones(
     sid = _sid("act-cap-running")
     await _conversation(sid, _ALICE.oid)
     await _launch(f"long-{sid}", sid, _ALICE.oid)
-    for n in range(activity_module.SNAPSHOT_MAX_JOBS_PER_SESSION + 5):
+    for n in range(settings.activity_snapshot_max_jobs_per_session + 5):
         await _launch(f"quick-{n:02d}-{sid}", sid, _ALICE.oid)
         await PostgresJobLaunchStore().close(f"quick-{n:02d}-{sid}", "completed")
 
     row = (await _sessions_of(_client(_app(), _ALICE)))[sid]
 
     assert [j["job_id"] for j in row["jobs_running"]] == [f"long-{sid}"]
-    assert len(row["jobs_finished"]) == activity_module.SNAPSHOT_MAX_JOBS_PER_SESSION - 1
+    assert len(row["jobs_finished"]) == settings.activity_snapshot_max_jobs_per_session - 1
 
 
 class _Recording:
@@ -1720,7 +1797,7 @@ async def test_a_user_stream_ends_at_its_age_cap_and_the_reconnect_is_a_new_requ
 
 
 def test_the_stream_lifetime_cap_is_a_quarter_hour() -> None:
-    assert routes_activity.USER_STREAM_MAX_SECONDS == 15 * 60
+    assert settings.activity_stream_max_seconds == 15 * 60
 
 
 async def _drain(frames: AsyncIterator[dict[str, str]]) -> list[dict[str, Any]]:

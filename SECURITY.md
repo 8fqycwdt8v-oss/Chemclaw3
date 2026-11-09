@@ -66,7 +66,7 @@ identity" below).
   exchange at all.
 - **A long-lived stream renews its identity.** `GET /events` reads the caller's principal and roles
   once, when it opens, and `Principal` carries no token expiry, so the stream ends after
-  `USER_STREAM_MAX_SECONDS` (15 minutes) and the reconnect authenticates again; a revoked token or a
+  `activity_stream_max_seconds` (15 minutes) and the reconnect authenticates again; a revoked token or a
   removed role takes effect within that time. Every poll still scopes its rows to the sessions the
   caller owns or was admitted to, so membership changes are immediate
   (`D-2026-11-05-the-user-stream-reads-by-cursor-and-claims-nothing`).

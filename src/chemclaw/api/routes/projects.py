@@ -12,7 +12,6 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Response
 
 from chemclaw.agent.projects import (
-    PROJECTS_MAX_PER_USER,
     UNSET,
     Project,
     ProjectLimitReached,
@@ -20,6 +19,7 @@ from chemclaw.agent.projects import (
 )
 from chemclaw.api.deps import CurrentUser
 from chemclaw.api.schemas import ProjectIn, ProjectOut, ProjectPatchIn
+from chemclaw.core.config import settings
 from chemclaw.core.logging import log_event
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ async def create_project(body: ProjectIn, principal: CurrentUser) -> ProjectOut:
     except ProjectLimitReached as exc:
         raise HTTPException(
             status_code=409,
-            detail=f"you already have {PROJECTS_MAX_PER_USER} projects, the most allowed; "
+            detail=f"you already have {settings.projects_max_per_user} projects, the most allowed; "
             "delete or reuse one",
         ) from exc
     log_event(

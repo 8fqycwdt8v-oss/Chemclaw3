@@ -237,7 +237,7 @@ _NOT_PRUNED: dict[str, str] = {
     "conversations kept",
     "projects": "refused: a person's own folders (138), made on purpose and still in use, so no "
     "clock may delete one. Removed by their owner (`DELETE /projects/{id}`) or erased with them "
-    "(`leaver._ERASE`); bounded per person by the project cap (`PROJECTS_MAX_PER_USER`)",
+    "(`leaver._ERASE`); bounded per person by the project cap (`projects_max_per_user`)",
     "session_placement": "cascades from `session_owners` and from `projects` (138): a placement "
     "goes with the conversation it files or the project it files into",
     "sync_cursors": "one row per ingest source, so bounded by the source count",
