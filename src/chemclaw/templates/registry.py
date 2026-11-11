@@ -20,6 +20,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from chemclaw.agent.authz import require_actor
+from chemclaw.agent.job_launches import register_launch
 from chemclaw.core.config import settings
 from chemclaw.core.errors import ChemclawError
 from chemclaw.core.identity_context import get_current_roles
@@ -366,8 +367,10 @@ async def start_template_run(
         # The identical run is already going or done: idempotency succeeding. Still announced while
         # `RUNNING`, so the turn gets a `JobSignal` and a later `job_completed` has a row to clear.
         # Not for failed, cancelled or timed-out runs, which will never complete.
-        if await _still_running(client.get_workflow_handle(workflow_id)):
+        rejoined = client.get_workflow_handle(workflow_id)
+        if await _still_running(rejoined):
             record_job_started(workflow_id, f"{_family(scope)}:{template.name}")
+            await register_launch(rejoined, f"{_family(scope)}:{template.name}")
         return workflow_id
     except Exception as exc:
         # Frames a failure after `connect()` (no worker, RPC timeout, serialization error) as a
@@ -382,6 +385,7 @@ async def start_template_run(
         ) from exc
 
     record_job_started(handle.id, f"{_family(scope)}:{template.name}")
+    await register_launch(handle, f"{_family(scope)}:{template.name}")
     return handle.id
 
 

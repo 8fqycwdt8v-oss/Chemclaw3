@@ -27,6 +27,7 @@ from chemclaw.connectors.reachability import forget_reachability as _forget_reac
 from chemclaw.core import heap
 from chemclaw.core.access_policy import active_policy
 from chemclaw.core.config import settings
+from chemclaw.core.deployment import forget_deployment_status as _forget_deployment_status
 from chemclaw.ingest.eln.warehouse.connect import forget_open_warehouses as _forget_warehouses
 from chemclaw.kg.record import NoteWrite, WriteOutcome
 from chemclaw.retrieval.vectors.registry import forget_vector_store as _forget_vector_store
@@ -35,6 +36,7 @@ from tests.pg import (
     database_dsn,
     drop_test_schema,
     ensure_database,
+    forget_conversation_rows,
     schema_dsn,
     worker_database,
 )
@@ -161,6 +163,17 @@ def isolated_postgres_schema() -> Iterator[None]:
         asyncio.run(drop_test_schema(base_dsn))
 
 
+@pytest.fixture
+def leaves_no_conversations() -> Iterator[None]:
+    """Empty the conversation tables after the test, pass or fail.
+
+    For a file whose tests write sessions, launches or projects into the process's shared schema
+    under names other files also use (`alice`): `pytestmark = pytest.mark.usefixtures(...)`.
+    """
+    yield
+    forget_conversation_rows()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_derived_tool_sets() -> Iterator[None]:
     """Clear the two `@cache`d authorization sets derived from the discovery registries, per test.
@@ -182,16 +195,19 @@ def _fresh_derived_tool_sets() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_connector_reachability() -> Iterator[None]:
-    """Forget the per-process connector reachability and contract findings around every test.
+    """Forget the per-process connector reachability, contract findings and deployment verdict.
 
-    Otherwise one test's unreachable connector would stop the next test from dialling it, and one
-    test's logged finding would silence the next test's, order-dependently.
+    Otherwise one test's unreachable connector would stop the next test from dialling it, one
+    test's logged finding would silence the next test's, and a deployment-guard test's recorded
+    problem would make a later `/readyz` answer "deployment refused", order-dependently.
     """
     _forget_reachability()
     _forget_contract_findings()
+    _forget_deployment_status()
     yield
     _forget_reachability()
     _forget_contract_findings()
+    _forget_deployment_status()
 
 
 @pytest.fixture(autouse=True)

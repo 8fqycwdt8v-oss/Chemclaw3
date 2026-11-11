@@ -40,6 +40,9 @@ The default profile's per-request prefix, in the parts the context floor charges
   the two equal.
 - `instructions` — the system prompt as assembled for the bound surface.
 - `skill_descriptions` — the maximal skill listing, before the capability narrowing.
+- `middleware_prompts` — the todo middleware's system prompt, built as production builds it (with the
+  plan-gate paragraph where the gate applies). It is sent on every model call. The other deepagents
+  middleware sections are still not counted.
 
 `total` is their sum and is what the ship rule compares. It is **not** the floor's total, and is
 meant to be smaller: the floor also charges the deepagents middleware's own prompt sections, the

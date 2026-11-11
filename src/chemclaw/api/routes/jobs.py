@@ -100,6 +100,8 @@ async def cancel_durable_job(
     A run has no single owner: identical requests join one run (the workflow id excludes the
     requester), so cancelling it cancels it for everyone. It is therefore gated on the privileged
     role. Cooperative: 202 once the request is delivered; poll `GET /jobs/{id}` for the outcome.
+    The job's launches in `GET /activity` end when the run does, as the run ends: `cancelled` when
+    it honours the cancel, `completed` or `failed` when it finishes anyway.
     """
     if not _is_reviewer(principal):
         raise HTTPException(

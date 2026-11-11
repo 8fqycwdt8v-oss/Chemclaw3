@@ -36,6 +36,7 @@
       "kind": "str",
       "reminders": "int",
       "request_id": "str",
+      "session_id": "str",
       "state": "str",
       "subject": "str"
     },
@@ -46,7 +47,8 @@
       "code": "Literal['internal', 'storage_unavailable', 'llm_timeout', 'turn_timeout', 'budget_exhausted', 'at_capacity', 'loop_cap_reached', 'spend_cap_reached', 'bad_tool_arguments', 'context_length', 'llm_auth', 'queue_cancelled', 'stream_lagged', 'empty_answer']",
       "correlation_id": "str",
       "message": "str",
-      "retryable": "bool"
+      "retryable": "bool",
+      "scope": "Optional[Literal['session', 'account']]"
     },
     "evidence_source": {
       "chunks": "int",
@@ -59,8 +61,9 @@
       "call_id": "str",
       "exhibit_id": "str",
       "kind": "Literal['document', 'table', 'structures', 'chart', 'result', 'link', 'geometry', 'html']",
-      "op": "Literal['created', 'revised']",
+      "op": "Literal['created', 'revised', 'deleted']",
       "revision": "int",
+      "session_id": "str",
       "title": "str"
     },
     "exhibit_draft": {
@@ -79,16 +82,20 @@
     },
     "job_completed": {
       "job_id": "str",
+      "session_id": "str",
       "summary": "dict[str, object]"
     },
     "job_failed": {
       "job_id": "str",
-      "reason": "str"
+      "outcome": "Literal['failed', 'cancelled', 'unknown']",
+      "reason": "str",
+      "session_id": "str"
     },
     "job_started": {
       "job_id": "str",
       "kind": "str",
-      "plan_step": "str"
+      "plan_step": "str",
+      "session_id": "str"
     },
     "note_recorded": {
       "note_id": "str",
@@ -106,6 +113,9 @@
     "queued": {
       "position": "int | None",
       "ticket": "int | None"
+    },
+    "stream_ready": {
+      "cursor": "str"
     },
     "token": {
       "agent": "str",

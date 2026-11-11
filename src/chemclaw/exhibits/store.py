@@ -129,6 +129,10 @@ class ExhibitStore(Protocol):
         """Record that the agent has read or been told of `revision`; never moves the mark back."""
         ...
 
+    async def delete(self, session_id: str, exhibit_id: str) -> ExhibitHeader | None:
+        """Remove the artefact and every revision; its header as it was, or `None` if not held."""
+        ...
+
     async def listing_for(self, actor: str, limit: int) -> list[ExhibitHeader]:
         """Artefacts across every session `actor` owns or is a member of, newest first."""
         ...
@@ -388,6 +392,15 @@ class InMemoryExhibitStore:
         if entry is not None:
             entry.agent_seen = max(entry.agent_seen, revision)
 
+    async def delete(self, session_id: str, exhibit_id: str) -> ExhibitHeader | None:
+        """Drop the artefact with its revisions; another session's id deletes nothing."""
+        entry = self._entry(session_id, exhibit_id)
+        if entry is None:
+            return None
+        held = await self.headers(session_id)
+        del self._entries[exhibit_id]
+        return next(header for header in held if header.exhibit_id == exhibit_id)
+
     async def listing_for(self, actor: str, limit: int) -> list[ExhibitHeader]:
         """Empty: this backend has no registry of who owns or joined a session.
 
@@ -571,6 +584,14 @@ WHERE e.session_id IN (
 )
 ORDER BY e.updated_at DESC, e.exhibit_id
 LIMIT %(limit)s
+"""
+
+
+# A person's delete: the header row, scoped to its session, so another session's id deletes nothing.
+_DELETE = f"""
+DELETE FROM session_exhibits e
+WHERE e.exhibit_id = %s AND e.session_id = %s
+RETURNING {_HEADER_COLUMNS}
 """
 
 
@@ -839,6 +860,19 @@ class PostgresExhibitStore:
         async with self._connection() as conn:
             await conn.execute(_MARK_SEEN, (revision, exhibit_id, session_id))
             await conn.commit()
+
+    async def delete(self, session_id: str, exhibit_id: str) -> ExhibitHeader | None:
+        """Delete the header row; its revisions cascade (115).
+
+        An append holding the row lock finishes first; one that starts after finds no row and
+        raises `UnknownExhibit`.
+        """
+        async with self._connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(_DELETE, (exhibit_id, session_id))
+                row = await cur.fetchone()
+            await conn.commit()
+        return None if row is None else _header(row)
 
     async def listing_for(self, actor: str, limit: int) -> list[ExhibitHeader]:
         """Artefacts across the sessions `actor` owns or was let into, newest first."""

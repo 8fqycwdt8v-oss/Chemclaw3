@@ -6,7 +6,9 @@ content hash of the full result (`agent/tool_result_size.bound_tool_results` sto
 result with `{"$bind": {"result": "r:<hex>", "pointer": "/…"}}`, resolved within the session.
 
 In `core` because the agent stamps it, the API strips it, and `core.quantities` must never read its
-hex as a figure (it is all digits often enough to ground a number nobody computed).
+hex as a figure (it is all digits often enough to ground a number nobody computed). A model that
+quotes a handle in prose leaks an address a chemist cannot use; `without_leaked_handles` removes it
+from an answer.
 """
 
 import re
@@ -21,9 +23,19 @@ HANDLE_HEX = 12
 #: brackets, which no JSON or Markdown payload uses as syntax.
 _LINE = re.compile(r"\n⟨r:[0-9a-f]{" + str(HANDLE_HEX) + r"}⟩\Z")
 
-#: A handle anywhere in text, bracketed or bare (as a model quotes it), 8 to 64 hex digits,
-#: word-bounded so a longer token is not cut in half.
-_ANYWHERE = re.compile(r"⟨?(?<![\w])r:[0-9a-f]{8,64}(?![\w])⟩?")
+#: A handle anywhere in text, as a model quotes it: bare, in angle brackets of either kind or in
+#: backticks, 8 to 64 hex digits, word-bounded so a longer token is not cut in half.
+_TOKEN = r"[⟨<]?`?(?<![\w])r:[0-9a-f]{8,64}(?![\w])`?[⟩>]?"
+_ANYWHERE = re.compile(_TOKEN)
+
+#: A Markdown link whose target is a handle, `[result](⟨r:…⟩)`: the link text survives.
+_LINKED = re.compile(r"\[([^\]\n]*)\]\(\s*" + _TOKEN + r"\s*\)")
+
+#: A handle with the separator that introduced it, so removing `a, ⟨r:…⟩)` leaves `a)`.
+_LEAKED = re.compile(r"[ \t]*,?[ \t]*" + _TOKEN)
+
+#: What removing a handle can leave behind: `()` or `(,)`, with the space before it.
+_EMPTY_PARENS = re.compile(r"[ \t]*\(\s*[,;]?\s*\)")
 
 
 def handles_resolve() -> bool:
@@ -62,3 +74,15 @@ def without_handles(text: str) -> str:
     For the number grammar: a handle is an address, never a figure.
     """
     return _ANYWHERE.sub(" ", text)
+
+
+def without_leaked_handles(text: str) -> str:
+    """`text` with every handle the model quoted removed, for an answer a chemist reads.
+
+    A handle is an address into this session's stored results, meaningless outside it. A link to one
+    keeps its text, a handle in a list or a parenthesis takes its separator with it, and a
+    parenthesis left empty goes too. Text without a handle is returned unchanged.
+    """
+    if "r:" not in text:
+        return text
+    return _EMPTY_PARENS.sub("", _LEAKED.sub("", _LINKED.sub(r"\1", text)))

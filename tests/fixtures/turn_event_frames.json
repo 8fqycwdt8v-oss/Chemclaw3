@@ -16,11 +16,11 @@
     "event": "approval_request"
   },
   "awaiting_answer/full": {
-    "data": "{\"type\":\"awaiting_answer\",\"request_id\":\"r-1\",\"state\":\"waiting\",\"subject\":\"measured yields for plate 3\",\"kind\":\"measurement\",\"asked_of\":\"chemist@example.org\",\"due_at\":\"2026-10-09T08:00:00Z\",\"reminders\":2}",
+    "data": "{\"type\":\"awaiting_answer\",\"request_id\":\"r-1\",\"state\":\"waiting\",\"subject\":\"measured yields for plate 3\",\"kind\":\"measurement\",\"asked_of\":\"chemist@example.org\",\"due_at\":\"2026-10-09T08:00:00Z\",\"reminders\":2,\"session_id\":\"s-1\"}",
     "event": "awaiting_answer"
   },
   "awaiting_answer/minimal": {
-    "data": "{\"type\":\"awaiting_answer\",\"request_id\":\"r-1\",\"state\":\"waiting\",\"subject\":\"\",\"kind\":\"\",\"asked_of\":\"\",\"due_at\":\"\",\"reminders\":0}",
+    "data": "{\"type\":\"awaiting_answer\",\"request_id\":\"r-1\",\"state\":\"waiting\",\"subject\":\"\",\"kind\":\"\",\"asked_of\":\"\",\"due_at\":\"\",\"reminders\":0,\"session_id\":\"\"}",
     "event": "awaiting_answer"
   },
   "capability_degraded/full": {
@@ -31,12 +31,16 @@
     "data": "{\"type\":\"capability_degraded\",\"connectors\":[]}",
     "event": "capability_degraded"
   },
+  "error/budget": {
+    "data": "{\"type\":\"error\",\"message\":\"user turn budget exhausted (50 turns)\",\"code\":\"budget_exhausted\",\"retryable\":false,\"correlation_id\":\"\",\"scope\":\"account\"}",
+    "event": "error"
+  },
   "error/full": {
-    "data": "{\"type\":\"error\",\"message\":\"the turn timed out\",\"code\":\"turn_timeout\",\"retryable\":true,\"correlation_id\":\"abc123\"}",
+    "data": "{\"type\":\"error\",\"message\":\"the turn timed out\",\"code\":\"turn_timeout\",\"retryable\":true,\"correlation_id\":\"abc123\",\"scope\":null}",
     "event": "error"
   },
   "error/minimal": {
-    "data": "{\"type\":\"error\",\"message\":\"failed\",\"code\":\"internal\",\"retryable\":false,\"correlation_id\":\"\"}",
+    "data": "{\"type\":\"error\",\"message\":\"failed\",\"code\":\"internal\",\"retryable\":false,\"correlation_id\":\"\",\"scope\":null}",
     "event": "error"
   },
   "evidence_source/full": {
@@ -48,11 +52,11 @@
     "event": "evidence_source"
   },
   "exhibit/full": {
-    "data": "{\"type\":\"exhibit\",\"exhibit_id\":\"e-1\",\"revision\":3,\"kind\":\"table\",\"title\":\"Screen results\",\"op\":\"revised\",\"author_kind\":\"human\",\"author\":\"chemist@example.org\",\"call_id\":\"c-2\"}",
+    "data": "{\"type\":\"exhibit\",\"exhibit_id\":\"e-1\",\"revision\":3,\"kind\":\"table\",\"title\":\"Screen results\",\"op\":\"revised\",\"author_kind\":\"human\",\"author\":\"chemist@example.org\",\"call_id\":\"c-2\",\"session_id\":\"s-1\"}",
     "event": "exhibit"
   },
   "exhibit/minimal": {
-    "data": "{\"type\":\"exhibit\",\"exhibit_id\":\"e-1\",\"revision\":1,\"kind\":\"document\",\"title\":\"Report\",\"op\":\"created\",\"author_kind\":\"agent\",\"author\":\"agent\",\"call_id\":\"\"}",
+    "data": "{\"type\":\"exhibit\",\"exhibit_id\":\"e-1\",\"revision\":1,\"kind\":\"document\",\"title\":\"Report\",\"op\":\"created\",\"author_kind\":\"agent\",\"author\":\"agent\",\"call_id\":\"\",\"session_id\":\"\"}",
     "event": "exhibit"
   },
   "exhibit_draft/full": {
@@ -68,27 +72,31 @@
     "event": "handoff"
   },
   "job_completed/full": {
-    "data": "{\"type\":\"job_completed\",\"job_id\":\"qm-1\",\"summary\":{\"energy\":-12.5,\"ok\":true}}",
+    "data": "{\"type\":\"job_completed\",\"job_id\":\"qm-1\",\"summary\":{\"energy\":-12.5,\"ok\":true},\"session_id\":\"s-1\"}",
     "event": "job_completed"
   },
   "job_completed/minimal": {
-    "data": "{\"type\":\"job_completed\",\"job_id\":\"qm-1\",\"summary\":{}}",
+    "data": "{\"type\":\"job_completed\",\"job_id\":\"qm-1\",\"summary\":{},\"session_id\":\"\"}",
     "event": "job_completed"
   },
+  "job_failed/cancelled": {
+    "data": "{\"type\":\"job_failed\",\"job_id\":\"qm-1\",\"reason\":\"the job was cancelled\",\"outcome\":\"cancelled\",\"session_id\":\"s-1\"}",
+    "event": "job_failed"
+  },
   "job_failed/full": {
-    "data": "{\"type\":\"job_failed\",\"job_id\":\"qm-1\",\"reason\":\"xtb exited 2: SCF not converged\"}",
+    "data": "{\"type\":\"job_failed\",\"job_id\":\"qm-1\",\"reason\":\"xtb exited 2: SCF not converged\",\"outcome\":\"failed\",\"session_id\":\"s-1\"}",
     "event": "job_failed"
   },
   "job_failed/minimal": {
-    "data": "{\"type\":\"job_failed\",\"job_id\":\"qm-1\",\"reason\":\"\"}",
+    "data": "{\"type\":\"job_failed\",\"job_id\":\"qm-1\",\"reason\":\"\",\"outcome\":\"failed\",\"session_id\":\"\"}",
     "event": "job_failed"
   },
   "job_started/full": {
-    "data": "{\"type\":\"job_started\",\"job_id\":\"qm-1\",\"kind\":\"calc\",\"plan_step\":\"optimise geometry\"}",
+    "data": "{\"type\":\"job_started\",\"job_id\":\"qm-1\",\"kind\":\"calc\",\"plan_step\":\"optimise geometry\",\"session_id\":\"s-1\"}",
     "event": "job_started"
   },
   "job_started/minimal": {
-    "data": "{\"type\":\"job_started\",\"job_id\":\"qm-1\",\"kind\":\"job\",\"plan_step\":\"\"}",
+    "data": "{\"type\":\"job_started\",\"job_id\":\"qm-1\",\"kind\":\"job\",\"plan_step\":\"\",\"session_id\":\"\"}",
     "event": "job_started"
   },
   "note_recorded/full": {
@@ -118,6 +126,10 @@
   "queued/minimal": {
     "data": "{\"type\":\"queued\",\"ticket\":null,\"position\":null}",
     "event": "queued"
+  },
+  "stream_ready/full": {
+    "data": "{\"type\":\"stream_ready\",\"cursor\":\"120-45\"}",
+    "event": "stream_ready"
   },
   "token/full": {
     "data": "{\"type\":\"token\",\"text\":\"The pKa is\",\"agent\":\"subagent\"}",

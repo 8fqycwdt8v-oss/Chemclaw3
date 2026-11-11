@@ -752,7 +752,7 @@ def _harness_middleware(profile: AgentProfile) -> list[Any]:
     ]
     if not harness_enabled_for(profile):
         return caps
-    return [ScopedTodoListMiddleware(), *caps]
+    return [ScopedTodoListMiddleware(gated=gate_applies(profile)), *caps]
 
 
 def _skills_middleware(
