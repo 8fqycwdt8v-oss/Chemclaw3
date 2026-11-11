@@ -160,17 +160,35 @@ def _failure_families() -> tuple[tuple[str, tuple[type[BaseException], ...]], ..
 def classify_model_failure(exc: BaseException) -> str:
     """What kind of provider failure this is: the outcome label a model call is counted under.
 
-    One of `rate_limited`, `context_length`, `timeout`, `transport`, `auth` or `error` (the label
-    space of `chemclaw_model_calls_total` besides `ok`); unrecognised is `error`, not a guess.
+    One of `rate_limited`, `context_length`, `timeout`, `transport`, `auth`, `quota` or `error` (the
+    label space of `chemclaw_model_calls_total` besides `ok`); unrecognised is `error`, not a guess.
     `context_length` is tested first because it arrives as a `BadRequestError` and has a specific
-    remedy (`agent/compaction.py`).
+    remedy (`agent/compaction.py`). `quota` is HTTP 402, the gateway saying the account behind the
+    key has no credit left: an `APIStatusError` with no class of its own in the SDK, so it is read
+    by status. Like `auth` it is an operator's to fix and a retry cannot help.
     """
     if _is_context_length(exc):
         return "context_length"
+    if _is_out_of_credit(exc):
+        return "quota"
     for label, kinds in _failure_families():
         if kinds and isinstance(exc, kinds):
             return label
     return "error"
+
+
+def _is_out_of_credit(exc: BaseException) -> bool:
+    """Whether the gateway answered HTTP 402 (payment required): the account has no credit left.
+
+    OpenRouter words it `in_flight_budget_exhausted`; other gateways use 402 for the same fact.
+    Matched on the status of an `APIStatusError`, since the SDK has no class for it.
+    """
+    status_error = _openai_exceptions("APIStatusError")
+    return (
+        bool(status_error)
+        and isinstance(exc, status_error)
+        and (getattr(exc, "status_code", None) == 402)
+    )
 
 
 def _is_context_length(exc: BaseException) -> bool:

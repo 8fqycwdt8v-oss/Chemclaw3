@@ -168,17 +168,22 @@ def test_the_turn_ceiling_is_the_deployments_not_each_replicas(work: Path, store
         **({"service_fleet_max_concurrent_turns": 3} if store == "postgres" else {}),
     )
 
+    running = 6 if store == "memory" else 3
+
     async def _run(a_base: str, b_base: str) -> list[tuple[int, list[dict[str, Any]]]]:
         turns = [
             asyncio.create_task(_turn((a_base, b_base)[index % 2], f"u{index}"))
             for index in range(8)
         ]
-        await _until(lambda: len(marks(work)) >= (6 if store == "memory" else 3))
-        await asyncio.sleep(3.5)  # past the admission timeout: every turn that can be shed has been
+        await _until(lambda: len(marks(work)) >= running)
+        # Open the gate only once every turn that is to be shed has been: a held turn finishes only
+        # after the gate, so a finished one is a shed one. A fixed wait would race the admission
+        # timeout, and a surplus turn still waiting is admitted when a slot frees.
+        await _until(lambda: sum(turn.done() for turn in turns) >= 8 - running, seconds=60)
         started_while_waiting = len(marks(work))
         (work / "gate").write_text("open")
         results = await asyncio.gather(*turns)
-        assert started_while_waiting == (6 if store == "memory" else 3), marks(work)
+        assert started_while_waiting == running, marks(work)
         return list(results)
 
     with replicas(env, 2) as (a, b):

@@ -194,6 +194,45 @@ async def test_one_persons_erasure_leaves_another_persons_data_alone() -> None:
     assert await _count("session_messages", "session_id", "sess-ben") == 1
 
 
+async def test_a_leavers_launches_filings_and_projects_are_deleted_and_a_members_are_not() -> None:
+    """The registry rows follow the person: theirs, and everyone's in conversations they owned.
+
+    Ben is a member of Anna's conversation and keeps his own project, his filing of a conversation
+    of his own and his launch there; Anna's projects, the filings of her conversation (Ben's
+    included, since the conversation goes) and its launches are removed for real.
+    """
+    from chemclaw.agent.job_launches import PostgresJobLaunchStore
+    from chemclaw.agent.projects import PostgresProjectStore
+    from chemclaw.agent.session_members import SessionMemberStore
+
+    await migrated_db_or_skip()
+    anna_sid, ben_sid = f"sess-erase-anna-{uuid4().hex[:6]}", f"sess-erase-ben-{uuid4().hex[:6]}"
+    await _seed(_ANNA, anna_sid)
+    await _seed(_BEN, ben_sid)
+    await SessionMemberStore().add(anna_sid, _BEN)
+    projects, launches = PostgresProjectStore(), PostgresJobLaunchStore()
+    anna_project = await projects.create(_ANNA, "anna's", "", None)
+    ben_project = await projects.create(_BEN, "ben's", "", None)
+    assert await projects.place(_ANNA, anna_sid, anna_project.id)
+    assert await projects.place(_BEN, anna_sid, ben_project.id), "Ben files Anna's conversation"
+    assert await projects.place(_BEN, ben_sid, ben_project.id)
+    await launches.register(f"job-{anna_sid}", anna_sid, _ANNA, "calc", "")
+    await launches.register(f"job-ben-in-{anna_sid}", anna_sid, _BEN, "calc", "")
+    await launches.register(f"job-{ben_sid}", ben_sid, _BEN, "calc", "")
+
+    report = await erase_actor(_ANNA, apply=True)
+
+    assert report.applied is True
+    assert await _count("projects", "owner", _ANNA) == 0
+    assert await _count("session_placement", "session_id", anna_sid) == 0
+    assert await _count("job_launches", "session_id", anna_sid) == 0
+    # Ben's own are all still there.
+    assert await _count("projects", "owner", _BEN) == 1
+    assert await _count("session_placement", "actor", _BEN) == 1
+    assert await _count("job_launches", "session_id", ben_sid) == 1
+    assert report.erased["job_launches"] >= 2 and report.erased["projects"] == 1
+
+
 async def test_the_audit_trail_survives_an_erasure_and_is_reported() -> None:
     """The audit trail survives an erasure, and the report names and counts it.
 
@@ -642,6 +681,11 @@ async def test_the_erase_statements_are_valid_sql() -> None:
         "session_turn_queue",
         # A request to a running turn on another replica, by asker.
         "session_turn_remotes",
+        # What a conversation had running, and a person's own filing of conversations and their
+        # folders.
+        "job_launches",
+        "session_placement",
+        "projects",
         # Artefacts follow `session_messages`; their revisions cascade from the header.
         "session_exhibits",
         # Uploads, by session and by uploader.

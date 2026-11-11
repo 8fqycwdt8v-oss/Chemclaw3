@@ -18,7 +18,7 @@ from temporalio.worker import Worker
 import chemclaw.durable.report_workflow as report_workflow
 from chemclaw.agent.session_events import claim_unconsumed
 from chemclaw.agent.session_store import SessionOwnerStore
-from chemclaw.api.routes.streams import _exhibit_event
+from chemclaw.api.routes.streams import exhibit_event
 from chemclaw.core.config import settings
 from chemclaw.durable.notify import record_session_event_activity
 from chemclaw.durable.orchestrator import resolve_fan_out_limit
@@ -96,7 +96,7 @@ async def test_a_retry_returns_the_artefact_the_first_attempt_wrote(durable_sess
     assert [(event.kind, event.payload["exhibit_id"], event.payload["op"]) for event in pushed] == [
         (PUSH_KIND, first, "created")
     ]
-    announced = _exhibit_event(pushed[0].payload)
+    announced = exhibit_event(pushed[0].payload)
     assert announced is not None and announced.call_id == "", "a report is no tool call's write"
 
 

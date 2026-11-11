@@ -20,10 +20,10 @@ from chemclaw.exhibits.models import ExhibitLimit, ExhibitView, StaleRevision, U
 logger = logging.getLogger(__name__)
 
 #: What a write did to the artefact — the `exhibit` event's own `op`.
-WriteOp = Literal["created", "revised"]
+WriteOp = Literal["created", "revised", "deleted"]
 #: Why a write was refused: the 422 family (and every other worded refusal a writer can correct),
 #: a stale base, a cap on how many, or an artefact the session does not hold.
-RefusalReason = Literal["invalid", "stale_revision", "exhibit_limit", "not_found"]
+RefusalReason = Literal["invalid", "stale_revision", "exhibit_limit", "not_found", "forbidden"]
 
 
 def record_write(view: ExhibitView, op: WriteOp) -> None:

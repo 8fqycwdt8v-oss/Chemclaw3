@@ -28,7 +28,7 @@ from chemclaw.agent.chemclaw_agent import (
     history_provider,
     refuse_a_misapplied_overlay,
 )
-from chemclaw.agent.durable_tools import cancel_job, job_status
+from chemclaw.agent.durable_tools import cancel_job, job_status, run_state
 from chemclaw.agent.graph_tools import expand_note
 from chemclaw.agent.langgraph_agent import build_langgraph_agent, prepare_imports
 from chemclaw.agent.plan_approval_store import plan_approval_store
@@ -55,6 +55,7 @@ from chemclaw.api.middleware import (
     _subsystem_unavailable,
 )
 from chemclaw.api.routes import (
+    activity,
     calc_artifacts,
     exhibits,
     jobs,
@@ -64,6 +65,7 @@ from chemclaw.api.routes import (
     org_skills,
     pending,
     plan,
+    projects,
     proposals,
     protocols,
     results,
@@ -126,6 +128,7 @@ __all__ = [
     "job_status",
     "load_tool_result",
     "probe_connectors",
+    "run_state",
     "search_job_records",
     "stream_new_events",
 ]
@@ -363,8 +366,10 @@ def create_app(
     app.state.turn_semaphore = asyncio.Semaphore(settings.service_max_concurrent_turns)
     # Per-session turn serialization: session id → the lease of the turn in flight
     # (`chemclaw.api.state.TurnLease`). Concurrent turns on one session would interleave messages in
-    # one thread, so a second turn gets 409. A lease rather than a set because an entry can leak
-    # (`_claim_turn_slot` owns atomicity and expiry); also the eviction pin `_turn_in_flight` reads.
+    # one thread, so a second message waits in the session's queue (`turn_queue`) and runs when the
+    # turn ends; it is refused with 409 only when the line is full or its sender already waits. A
+    # lease rather than a set because an entry can leak (`_claim_turn_slot` owns atomicity and
+    # expiry); also the eviction pin `_turn_in_flight` reads.
     app.state.active_turns = {}
     # The live turns, so the stop route can find one (a disconnect only detaches).
     app.state.running_turns = RunningTurns()
@@ -471,6 +476,8 @@ def create_app(
         protocols,
         workflows,
         members,
+        projects,
+        activity,
         exhibits,
         calc_artifacts,
         watches,

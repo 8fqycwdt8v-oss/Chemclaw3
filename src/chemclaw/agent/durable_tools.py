@@ -21,7 +21,7 @@ from langchain.tools import ToolRuntime
 from pydantic import BaseModel, ConfigDict, Field
 from temporalio.api.enums.v1 import PendingActivityState, TaskQueueType
 from temporalio.api.taskqueue.v1 import TaskQueue
-from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
+from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, DescribeTaskQueueRequest
 from temporalio.client import Client, WorkflowExecutionDescription, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -30,6 +30,12 @@ from temporalio.types import MethodAsyncNoParam
 
 from chemclaw.agent.authz import authorize_trigger, require_actor
 from chemclaw.agent.framing import frame_untrusted
+from chemclaw.agent.job_launches import (
+    RunOutcome,
+    ended_state_of_record,
+    launch_state_of,
+    register_launch,
+)
 from chemclaw.agent.tool_framing import defanged_payload
 from chemclaw.connectors.jobs import failed_job_reason
 from chemclaw.connectors.queued_workflow import QueuedToolWorkflow
@@ -178,6 +184,7 @@ async def request_development_report(title: str, sections: list[ReportSection]) 
         # since announcing a start would be false.
         return workflow_id
     record_job_started(handle.id, "report")
+    await register_launch(handle, "report")
     return handle.id
 
 
@@ -253,6 +260,7 @@ async def synthesize_memory(  # noqa: D417 - `runtime` is deliberately not in `A
         return workflow_id
     logger.info("memory synthesis %s started by %s as %s", kind, actor, handle.id)
     record_job_started(handle.id, "memory-synthesis")
+    await register_launch(handle, "memory-synthesis")
     return handle.id
 
 
@@ -381,6 +389,52 @@ async def job_status(job_id: str, *, wait_seconds: float = 0.0) -> DurableJobSta
             job_id=job_id, status=status, summary=await failed_job_reason(handle) or None
         )
     return completed_job_status(job_id, await handle.result())
+
+
+async def run_state(job_id: str, run_id: str = "") -> RunOutcome:
+    """How one run of a durable job stands, from Temporal's description alone.
+
+    The status-only read the launch registry's reconcile asks: it never fetches or decodes the
+    run's result, which for most jobs is not a connector envelope and for all of them can be large.
+    `run_id` names the run a registry row stands for (`""`: the latest). An id Temporal no longer
+    knows is looked up in the job records; `unknown` is answered only when there is no record
+    either and the namespace itself answers. Another tenant's id is left open (`None`), never
+    `unknown`. Any other broker failure raises `SubsystemUnavailableError`.
+    """
+    if not owns_workflow(job_id):
+        return RunOutcome(None, "")
+    client = await connect()
+    handle = client.get_workflow_handle(job_id, run_id=run_id or None)
+    try:
+        description = await handle.describe()
+    except RPCError as exc:
+        if exc.status is not RPCStatusCode.NOT_FOUND:
+            raise SubsystemUnavailableError(
+                f"the durable subsystem did not answer for job {job_id!r} ({exc.status.name})"
+            ) from exc
+        record = await lookup_job_record(job_id)
+        if record is not None:
+            return RunOutcome(ended_state_of_record(record.state), "")
+        await _require_namespace(client, job_id)
+        return RunOutcome("unknown", "")
+    return RunOutcome(launch_state_of(description.status), description.run_id)
+
+
+async def _require_namespace(client: Client, job_id: str) -> None:
+    """Raise `SubsystemUnavailableError` unless the client's namespace answers.
+
+    A namespace that does not exist (a misconfigured deployment) also answers `NOT_FOUND` to a
+    workflow lookup, which would read as "this run is gone" for every open launch; a run is judged
+    unknown only on the word of a namespace that is there.
+    """
+    try:
+        await client.workflow_service.describe_namespace(
+            DescribeNamespaceRequest(namespace=client.namespace)
+        )
+    except RPCError as exc:
+        raise SubsystemUnavailableError(
+            f"job {job_id!r} was not found and the namespace did not answer ({exc.status.name})"
+        ) from exc
 
 
 async def _still_open(client: Client, job_id: str) -> DurableJobStatus:
@@ -654,4 +708,5 @@ async def rank_competing_hypotheses(question: str, context: str = "") -> str:
         # `job_started` signal, matching `request_development_report` — nothing new began.
         return workflow_id
     record_job_started(handle.id, "hypotheses")
+    await register_launch(handle, "hypotheses")
     return handle.id

@@ -51,7 +51,16 @@ USER 0
 # *interpreter's* setuptools rather than a locked dependency — `uv export | pip-audit` is clean —
 # so no lockfile change could have reached it, and it would have gone unnoticed for exactly as long
 # as nobody scanned the built image.
-RUN dnf -y update && dnf install -y git rsync util-linux && dnf clean all \
+# Node.js is dropped for the same scan reason: the UBI9 python-311 base ships nodejs, npm and their
+# libs/docs/i18n packages (about 220 MB), nothing in this image runs node or npm (the application is
+# Python, started by deploy/entrypoint.sh out of /app/.venv), and on 2026-11-10 the scan began failing
+# on seven HIGH Node.js advisories (CVE-2026-102276, -102278, -105482, -106069, -109383, -109869,
+# -87018) whose fixed build 22.23.4 is not in the UBI9 repositories yet (`dnf -y update` leaves
+# 22.23.2, measured in the base image). Removing the unused runtime ends this class of finding
+# rather than suppressing it id by id; the guard keeps the build working if Red Hat drops node.
+RUN dnf -y update && dnf install -y git rsync util-linux \
+    && { if rpm -q nodejs >/dev/null 2>&1; then dnf -y remove nodejs nodejs-libs nodejs-docs nodejs-full-i18n npm; fi; } \
+    && dnf clean all \
     && pip install --no-cache-dir --upgrade pip setuptools \
     && pip install --no-cache-dir uv
 WORKDIR /app
@@ -94,9 +103,12 @@ COPY skills ./skills
 COPY knowledge ./knowledge
 COPY infra ./infra
 COPY schema ./schema
-COPY deploy/entrypoint.sh /usr/local/bin/chemclaw-entrypoint
-COPY deploy/knowledge-sync.sh /usr/local/bin/chemclaw-knowledge-sync
-COPY deploy/git-askpass.sh /usr/local/bin/chemclaw-git-askpass
+# The three scripts are root-owned and run as UID 1001, so their mode is stated here, not inherited from
+# the source file or the build umask: a checkout with owner-only modes (700) produced an image whose
+# entrypoint the service user could not run (2026-11-05), because `chmod +x` honours the umask.
+COPY --chmod=0755 deploy/entrypoint.sh /usr/local/bin/chemclaw-entrypoint
+COPY --chmod=0755 deploy/knowledge-sync.sh /usr/local/bin/chemclaw-knowledge-sync
+COPY --chmod=0755 deploy/git-askpass.sh /usr/local/bin/chemclaw-git-askpass
 
 # The compiled half of the egress guard (`src/chemclaw/core/netguard_preload.c`): an `LD_PRELOAD`
 # interposition on libc's `connect`, `getaddrinfo`, `sendto` and `sendmsg`, which is the only layer
@@ -172,7 +184,7 @@ RUN --mount=type=secret,id=repo_gitconfig,target=/run/repo-gitconfig,required=fa
        "import tiktoken; tiktoken.get_encoding('o200k_base')" \
     && chown -R 1001:0 /opt/tiktoken \
     && chmod -R g=u /opt/tiktoken \
-    && chmod +x /usr/local/bin/chemclaw-entrypoint /usr/local/bin/chemclaw-knowledge-sync \
+    && chmod 0755 /usr/local/bin/chemclaw-entrypoint /usr/local/bin/chemclaw-knowledge-sync \
        /usr/local/bin/chemclaw-git-askpass \
     && chown -R 1001:0 /app \
     && chmod -R g=u /app

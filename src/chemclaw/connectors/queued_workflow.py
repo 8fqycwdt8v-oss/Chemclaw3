@@ -8,15 +8,18 @@ One run per identical call: the turn joins an open run under the same id, so ide
 requests share one calculation, and every detached session is told.
 """
 
+import asyncio
 import contextlib
 from datetime import timedelta
 from typing import Any
 
 from temporalio import workflow
+from temporalio.exceptions import is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
     from chemclaw.connectors.queued_call import QueuedToolCall, call_queued_tool
     from chemclaw.durable.connector_job import ConnectorJobResult, failure_reason
+    from chemclaw.durable.launch_close import close_launches_now
     from chemclaw.durable.notify import notify_session_best_effort
     from chemclaw.durable.retry import retry_for
 
@@ -72,7 +75,10 @@ class QueuedToolWorkflow:
                 schedule_to_close_timeout=timedelta(seconds=call.queue_timeout_seconds),
                 retry_policy=retry_for(call_queued_tool),
             )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            # A cancel is an end too: the launches close as cancelled before the sessions hear of
+            # it as a failure, which would otherwise record the launch as failed.
+            await close_launches_now("cancelled" if is_cancelled_exception(exc) else "failed")
             # Suppressed: a failing push-back must not replace the failure this run must end with.
             for session in self._sessions:
                 with contextlib.suppress(BaseException):

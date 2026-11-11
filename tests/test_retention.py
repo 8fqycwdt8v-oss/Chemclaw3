@@ -149,6 +149,9 @@ def test_the_reachability_guard_names_every_session_scoped_erasure_table() -> No
         "session_turn_queue",
         # And so does a request to the session's running turn (`121_session_turn_remotes.sql`).
         "session_turn_remotes",
+        # And a conversation's running-job rows and everybody's filing of it (`137`, `138`).
+        "job_launches",
+        "session_placement",
     }
     assert set(_SESSION_SCOPED_ROWS) == expected, (
         "the reachability guard and the erasure sweep disagree about which tables hold one "
@@ -990,7 +993,9 @@ def test_the_delete_batch_size_is_the_setting_and_is_read_on_every_call() -> Non
             await conn.commit()
         monkeypatch = pytest.MonkeyPatch()
         monkeypatch.setattr(settings, "retention_delete_batch_rows", batch_size)
-        monkeypatch.setattr(settings, "retention_timeout_seconds", 0.001)
+        # A nanosecond, not a millisecond: the first batch always runs, and on a fast host it took
+        # under 1 ms, so a 1 ms budget allowed a second batch (run 604).
+        monkeypatch.setattr(settings, "retention_timeout_seconds", 1e-9)
         try:
             async with db.connection(settings.postgres_dsn) as conn:
                 deleted, _more = await retention._prune_by_age(
