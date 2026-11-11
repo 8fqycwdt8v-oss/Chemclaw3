@@ -72,6 +72,8 @@ _TOUCHES = (
     re.compile(rf"^COMMENT ON COLUMN\s+({_NAME})\.", re.I),
     re.compile(rf"^INSERT INTO\s+({_NAME})", re.I),
     re.compile(rf"^UPDATE\s+({_NAME})\s", re.I),
+    # Giving a table created after `131` its tenant column and policy: credited to that table.
+    re.compile(rf"^SELECT chemclaw_scope_table\('({_NAME})'\)", re.I),
     # An anonymous block, credited to the table its first `ALTER TABLE` acts on — the shape `108`
     # has, a guarded `ADD CONSTRAINT`. A block that neither altered nor updated a table would match
     # nothing here and fail `test_every_migration_statement_is_one_the_rule_understands` rather than
@@ -94,6 +96,9 @@ _ARRAY_OF_TABLES = re.compile(r"\b(?:scoped|widened) text\[\] := ARRAY\[(.*?)\]"
 # a width the migrator passes, so the tables it may alter are described in their README rows.
 _TABLE_FREE = (
     re.compile(r"^CREATE EXTENSION", re.I),
+    # A counter a column defaults from (`137`); the table using it is credited by its own
+    # `CREATE TABLE`.
+    re.compile(r"^CREATE SEQUENCE", re.I),
     re.compile(r"^DROP INDEX", re.I),
     re.compile(r"^CREATE OR REPLACE FUNCTION", re.I),
 )

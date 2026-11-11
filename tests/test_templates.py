@@ -1680,7 +1680,7 @@ def _concurrency_probe(run_id: str, steps: list[dict[str, Any]]) -> tuple[float,
 
 #: Long enough that two overlapping steps are distinguishable from two sequential ones against
 #: Temporal's own dispatch latency, short enough to keep the suite honest about its runtime.
-_STEP_SECONDS = 1.0
+_STEP_SECONDS = 2.0
 
 
 def test_two_steps_that_do_not_read_each_other_run_at_the_same_time() -> None:
@@ -1689,7 +1689,7 @@ def test_two_steps_that_do_not_read_each_other_run_at_the_same_time() -> None:
     Concurrency is derived from the declared `${steps.<id>.result}` edges, so a procedure gets it by
     not stating a dependency it does not have.
     """
-    elapsed, _order, (peak, result) = _concurrency_probe(
+    _elapsed, _order, (peak, result) = _concurrency_probe(
         "independent",
         [
             {"id": "a", "kind": "tool", "tool": "screen_hazards", "arguments": {"smiles": "a"}},
@@ -1698,8 +1698,10 @@ def test_two_steps_that_do_not_read_each_other_run_at_the_same_time() -> None:
         ],
     )
 
+    # The in-flight peak is the overlap itself. A wall-clock bound on top of it only measured
+    # Temporal's dispatch latency: two 2 s steps took 8.6 s on a loaded runner (main run 950) while
+    # `peak == 2` held, and two serialised steps would have a peak of 1.
     assert peak == 2, f"the two independent steps never overlapped (peak in flight: {peak})"
-    assert elapsed < _STEP_SECONDS * 2, f"two 1s steps took {elapsed:.2f}s — they serialised"
     # And the results are still keyed and complete, which is what a wave must not cost.
     assert result.steps["a"] == {"ran": "a"}
     assert result.steps["b"] == {"ran": "b"}

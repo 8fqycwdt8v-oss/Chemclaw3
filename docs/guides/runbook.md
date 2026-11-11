@@ -1192,10 +1192,18 @@ chunk the endpoint sends at the end of a stream, which is requested with
 off — and then every turn meters zero, the budget guards included. Check that
 `chemclaw_input_tokens_total` moves on the first real turn.
 
-**There is no `cache_control` to switch on.** Every model call goes to one OpenAI-compatible
-gateway (`D-2026-09-04-a-gateway-is-the-only-provider`), and `cache_control` breakpoints are a
-vendor spelling that client does not send. Whether a prefix is cached is entirely the gateway's
-decision, and these counters are how you find out.
+**For Anthropic models the client marks the breakpoints itself** (2026-10-31,
+`CHEMCLAW_LLM_PROMPT_CACHE`, `agent/prompt_cache.py`). Every model call still goes to one
+OpenAI-compatible gateway (`D-2026-09-04-a-gateway-is-the-only-provider`), but Anthropic caches only
+where a request marks it, and before this the client sent no marker: the 2026-10-30 live run billed
+68.7M input tokens with `cache_read` at 0 (about $0.24 a question on Haiku 5.5). With the default
+`auto`, a model id that names Anthropic (`anthropic/...` on OpenRouter, or any id containing
+`claude`) gets `cache_control: {"type": "ephemeral"}` on the system message, the last human message
+and the newest message; any other model is sent nothing and caches (or not) by the gateway's own
+rule, as before. `system` marks only the system message, for a gateway that rejects a marker on a
+tool result; `off` marks nothing. These counters are still how you find out it worked: `cache_read`
+should be above 0 from the second call of a turn, and `cache_write` is now non-zero on Anthropic
+because the first call of a prefix writes it.
 
 Three caveats that make the saving smaller than a naive prefix measurement suggests:
 
@@ -2637,7 +2645,8 @@ names the refusal, the setting and the counter.
 **429, `Retry-After: N`.** The per-principal request budget. It is a token bucket:
 `CHEMCLAW_SERVICE_RATE_LIMIT_PER_MINUTE` is the sustained refill and
 `CHEMCLAW_SERVICE_RATE_LIMIT_BURST` is what one caller may spend at once. The code default `0`
-disables it; the chart ships `120` and `30`. Watch `chemclaw_requests_rate_limited_total` — a steady non-zero rate is usually
+disables it; the chart ships `120` and `120` (the burst was `30` until 2026-11-08, which a page open
+of the UI overran: about 39 requests in two seconds). Watch `chemclaw_requests_rate_limited_total` — a steady non-zero rate is usually
 a script someone wrote against the API rather than an attack, and the fix is to raise the burst for
 that deployment, not to switch the limiter off.
 
@@ -3797,9 +3806,10 @@ the old budget under a larger prefix, and the thread pays the difference.
 **7. Monitoring.** On the *Tools and model* dashboard, **Artefact writes and refusals**:
 
 - `chemclaw_exhibit_writes_total{author_kind,op}` — every revision written, agent or human, created
-  or revised;
+  or revised, and every artefact a person deleted (`op="deleted"`);
 - `chemclaw_exhibit_refusals_total{reason}` — `invalid` (a 422 or a worded refusal: spec, binding,
-  citation, cap), `stale_revision`, `exhibit_limit`. A climbing `invalid` with flat writes is a model
+  citation, cap), `stale_revision`, `exhibit_limit`, `forbidden` (a member deleting what they
+  neither own nor created). A climbing `invalid` with flat writes is a model
   that cannot write the shape it is offered.
 
 Log events: `exhibit.created` / `exhibit.revised` (fields `exhibit_id`, `session`, `actor`,
@@ -3815,7 +3825,7 @@ report could not be shown as an artefact — the report note is the result eithe
 
 | Symptom | What it means |
 |---|---|
-| 409 `{"code": "exhibit_limit"}` | the session holds `CHEMCLAW_EXHIBIT_MAX_PER_SESSION` artefacts, or the artefact `CHEMCLAW_EXHIBIT_MAX_REVISIONS` revisions. Revise an existing one, or carry on in a new one from its head; raising the cap is a sizing decision |
+| 409 `{"code": "exhibit_limit"}` | the session holds `CHEMCLAW_EXHIBIT_MAX_PER_SESSION` artefacts, or the artefact `CHEMCLAW_EXHIBIT_MAX_REVISIONS` revisions. Revise or delete an existing one, or carry on in a new one from its head; raising the cap is a sizing decision |
 | 409 `{"code": "stale_revision", "head_revision": N}` | the edit was made against an older revision — somebody (or the agent) revised it first. The UI refetches and re-applies; nothing was lost |
 | 422 `{"code": "invalid_exhibit_ref"}` on `POST …/messages` | an `exhibit_refs` entry names an artefact this session does not hold or a revision it lacks, or artefacts are off. (More references than `CHEMCLAW_EXHIBIT_MAX_REFS` is a plain validation 422.) |
 | `GET /calc-artifacts/content` 404 | the reference is malformed, names nothing, or the blob was evicted between the listing and the read. An artefact citing it still reads; its `.xyz` export is a 404 too |

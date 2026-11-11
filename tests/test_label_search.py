@@ -470,6 +470,20 @@ async def _worst_tick_gap(
     return elapsed, max(gaps)
 
 
+#: Twice the wildcards of `_UNMATCHABLE`, still inside the 500-character query bound.
+_UNMATCHABLE_HEAVY = "~".join(["[*]"] * 96) + "~[#15]"
+
+
+async def _verify_twice(molecules: CorpusMolecules) -> None:
+    """Two full verifies of the corpus: enough work that a frozen loop could not hide in it.
+
+    One verify of `_UNMATCHABLE` took 0.22 s on the native arm64 CI runner, under the 0.25 s the
+    test needs to say anything, so the window holds about four times that work.
+    """
+    for _ in range(2):
+        await molecules.containing(_UNMATCHABLE_HEAVY, 5000)
+
+
 async def test_the_substructure_verify_does_not_freeze_the_event_loop() -> None:
     """The substructure verify does not freeze the event loop.
 
@@ -481,7 +495,7 @@ async def test_the_substructure_verify_does_not_freeze_the_event_loop() -> None:
     molecules = CorpusMolecules()
     await molecules.add_many(_CHAIN_CORPUS)
     try:
-        elapsed, worst = await _worst_tick_gap(molecules.containing(_UNMATCHABLE, 5000))
+        elapsed, worst = await _worst_tick_gap(_verify_twice(molecules))
     finally:
         await _drop_corpus_molecules(_CHAIN_CORPUS)
     # The verify really did run inside the measured window: without this the gap assertion
@@ -618,3 +632,82 @@ def test_no_neighbours_is_not_an_empty_answer_over_the_whole_corpus() -> None:
         assert found.coverage is not None
 
     _both_backends(body)
+
+
+def test_a_frequency_report_says_how_many_reactions_matched_not_only_how_many_it_counted() -> None:
+    """The count a chemist asks for ("how many Buchwald-Hartwig reactions") has its own number.
+
+    The 2026-11-04 live run answered "4,282 labelled Buchwald-Hartwig reactions": the tool had
+    returned a page of 10 reactions and `coverage` (labelled 4,282 of 4,282), the *denominator* the
+    labelled share is taken over, so the model quoted the only large number on the page. Of those
+    4,282 reactions 2,638 carry the Buchwald-Hartwig label. The report now carries
+    `reactions_matching`, the uncapped count of labelled reactions the facet selects, and says in
+    its verdict which number is which.
+    """
+
+    async def _body(index: LabelIndex, tag: str) -> None:
+        # The uncapped answer first: what the facet selects in all. At least the three seeded
+        # Buchwalds (the Postgres schema may hold other tests' rows too, so not exactly three).
+        whole = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald-Hartwig amination", limit=50
+        )
+        total = whole.reactions_in_scope
+        assert total >= 3 and not whole.truncated
+        assert whole.reactions_matching == total
+
+        # A page of one is a sample: the count of matches does not shrink with it.
+        report = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald-Hartwig amination", limit=1
+        )
+        assert report.reactions_in_scope == 1, "the page that was counted over"
+        assert report.truncated
+        assert report.reactions_matching == total, "every labelled Buchwald, whatever the page"
+        # The denominator is every row in scope (the Suzuki and the pending row too): a different,
+        # larger number, and the one that must not be quoted as the match count.
+        assert report.coverage.total > report.reactions_matching
+        assert f"1 of the {total} labelled reaction(s) this facet matches" in report.verdict
+        assert "reactions_matching" in report.verdict
+
+        none = await agent_frequency(index, _VERSION, named_reaction="Wittig", limit=50)
+        assert none.reactions_matching == 0
+        assert none.coverage.total >= 5, "still the denominator, still not a match count"
+        assert none.verdict.startswith("NO MATCH: 0 labelled reaction(s)")
+
+    _both_backends(_body)
+
+
+def test_a_name_that_matches_nothing_says_which_stored_names_it_nearly_is() -> None:
+    """The live run asked for Buchwald-Hartwig and the stored label is a longer string.
+
+    The facet is an exact match on purpose (a loose one would silently move counts), so a name that
+    matches nothing now lists the stored names that share its words, with their counts, and the
+    model can ask again with one exactly. A name that shares only a generic word ("coupling") with
+    a stored name suggests nothing: a Heck coupling is not a Suzuki one.
+    """
+
+    async def _body(index: LabelIndex, tag: str) -> None:
+        near = await agent_frequency(index, _VERSION, named_reaction="Hartwig Buchwald", limit=50)
+        assert near.reactions_matching == 0
+        assert near.similar_names[0].name == "Buchwald-Hartwig amination"
+        assert near.similar_names[0].reactions >= 3
+        assert "Buchwald-Hartwig amination" in near.verdict
+        assert "exactly" in near.verdict
+
+        partial = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald amination reaction", limit=50
+        )
+        assert [s.name for s in partial.similar_names][:1] == ["Buchwald-Hartwig amination"]
+
+        generic = await agent_frequency(index, _VERSION, named_reaction="Heck coupling", limit=50)
+        assert generic.reactions_matching == 0 and generic.similar_names == []
+
+        nothing = await agent_frequency(index, _VERSION, named_reaction="Wittig", limit=50)
+        assert nothing.similar_names == []
+        assert "Stored names" not in nothing.verdict
+
+        exact = await agent_frequency(
+            index, _VERSION, named_reaction="Buchwald-Hartwig amination", limit=50
+        )
+        assert exact.reactions_matching >= 3 and exact.similar_names == []
+
+    _both_backends(_body)

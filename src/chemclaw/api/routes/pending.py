@@ -51,7 +51,7 @@ def _may_answer(principal: Principal, stored: pending_store.PendingRequest) -> b
     return asked_of in principal.roles or f"{GROUP_ROLE_PREFIX}{asked_of}" in principal.roles
 
 
-def _routing_identities(principal: Principal) -> list[str]:
+def routing_identities(principal: Principal) -> list[str]:
     """Every string a request's `asked_of` could name to reach this caller, besides their oid.
 
     Mirrors `_may_answer`'s routing branch, so anything answerable is visible. Separation of duties
@@ -75,7 +75,7 @@ async def list_pending(principal: CurrentUser, limit: int = 50) -> PendingReques
     """
     # The caller's whole routing surface (oid, upn, entitlements), so team-routed requests appear.
     page = await pending_store.open_requests(
-        asked_of=principal.oid, identities=_routing_identities(principal), limit=limit
+        asked_of=principal.oid, identities=routing_identities(principal), limit=limit
     )
     # Filtered through `_may_answer` itself, so the inbox never lists a request (such as one's own
     # approval) that the answer route would refuse.

@@ -45,8 +45,11 @@ from tests.pg import migrated_db_or_skip
 _ROOT = Path(__file__).resolve().parents[1]
 
 # Short enough to see a takeover within a test, long enough that a loaded parallel runner's late
-# beat is not mistaken for a dead holder: a beat every 0.8 s, a poll every 0.4 s.
-_LEASE = 2.4
+# beat is not mistaken for a dead holder. A beat is bounded to `lease / 6` (pool wait, connect and
+# statement together) and sent every `lease / 3`: at 6 s that is a 1 s bound every 2 s, so a lease
+# lapses only after about six seconds of a database too slow to answer. A shorter lease puts that
+# bound under what a starved runner's database takes to connect, and the live holder is taken over.
+_LEASE = 6.0
 
 
 @pytest.fixture
@@ -361,7 +364,7 @@ async def test_a_cancelled_waiter_leaks_neither_claim_nor_listener(flight_on: No
 async def test_a_live_holder_keeps_its_claim_across_many_leases(flight_on: None) -> None:
     """The heartbeat renews the lease, so a computation longer than it is not taken over."""
     key = _key()
-    holder = _Contender(key, hold=_LEASE * 3.5)
+    holder = _Contender(key, hold=_LEASE * 2.5)
     await _until(lambda: _async(holder.computes == 1))
     waiter = _Contender(key, hold=0.1, value=2)
 

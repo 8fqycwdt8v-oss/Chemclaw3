@@ -296,6 +296,23 @@ async def test_a_section_with_no_requester_stamps_no_identity() -> None:
     assert seen == ["<none>"]
 
 
+def _await_work_without_closing(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Run the workflow body outside a Temporal event loop: await `work`, skip the launch close.
+
+    `close_launches_on_end` calls `workflow.patched`, which needs a workflow event loop. That the
+    success path closes the launch is asserted in `tests/test_launch_closers.py`; the returned list
+    records each `on_success` it was asked with.
+    """
+    asked: list[bool] = []
+
+    async def _passthrough(work: Any, *, on_success: bool) -> Any:
+        asked.append(on_success)
+        return await work
+
+    monkeypatch.setattr(report_workflow, "close_launches_on_end", _passthrough)
+    return asked
+
+
 def test_a_dropped_fan_out_child_still_appears_in_the_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,6 +348,7 @@ def test_a_dropped_fan_out_child_still_appears_in_the_draft(
     monkeypatch.setattr(report_workflow, "fan_out", _short_fan_out)
     monkeypatch.setattr(report_workflow, "publish_note", _capture_publish)
     monkeypatch.setattr(report_workflow, "deliver_best_effort", _no_delivery)
+    asked = _await_work_without_closing(monkeypatch)
 
     result = asyncio.run(
         report_workflow.DevelopmentReportWorkflow().run(
@@ -348,6 +366,7 @@ def test_a_dropped_fan_out_child_still_appears_in_the_draft(
     # And the count the chemist is told matches the count they asked for.
     assert result.data["sections"] == len(requested)
     assert "with 3 section(s)" in result.summary
+    assert asked == [True], "the run must ask for its launches to be closed on success"
 
 
 async def test_forged_payload_roles_do_not_reach_the_gate() -> None:
@@ -409,6 +428,7 @@ def test_a_report_run_carries_the_turn_that_asked_for_it(monkeypatch: pytest.Mon
     monkeypatch.setattr(report_workflow, "fan_out", _capture_fan_out)
     monkeypatch.setattr(report_workflow, "publish_note", _capture_publish)
     monkeypatch.setattr(report_workflow, "deliver_best_effort", _capture_delivery)
+    _await_work_without_closing(monkeypatch)
 
     asyncio.run(
         report_workflow.DevelopmentReportWorkflow().run(

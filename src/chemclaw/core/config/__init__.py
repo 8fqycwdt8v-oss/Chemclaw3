@@ -332,6 +332,33 @@ class Settings(
         narrow = replicas if pools >= 3 * replicas else 0
         return narrow, pools - narrow
 
+    def _budgets_follow_a_large_window(self) -> None:
+        """Size the conversation budget from a declared window above the 128k the defaults assume.
+
+        `agent_context_token_budget` (119,300) and `agent_tool_result_clear_trigger` (111,600) are
+        derived for the smallest target window, 128k. A deployment that declares a larger
+        `llm_context_window_tokens` and states neither number gets
+        `window * agent_context_window_fraction` and the same 93.55% for the trigger (the ratio the
+        two defaults have), so a 1M-window model is not compacted at a 128k thread. A number the
+        operator set is never touched, and an undeclared or small window changes nothing. Capped so
+        the budget plus the reply cannot pass the window itself.
+        """
+        default_budget = type(self).model_fields["agent_context_token_budget"].default
+        default_trigger = type(self).model_fields["agent_tool_result_clear_trigger"].default
+        window = self.llm_context_window_tokens
+        if window <= default_budget + self.llm_max_tokens:
+            return
+        if "agent_context_token_budget" not in self.model_fields_set:
+            derived = min(
+                int(window * self.agent_context_window_fraction), window - self.llm_max_tokens
+            )
+            self.agent_context_token_budget = max(default_budget, derived)
+        if "agent_tool_result_clear_trigger" not in self.model_fields_set:
+            self.agent_tool_result_clear_trigger = max(
+                default_trigger,
+                int(self.agent_context_token_budget * default_trigger / default_budget),
+            )
+
     def fleet_connections_per_server(self, *, at_rollout_peak: bool = False) -> tuple[int, int]:
         """`(connections on postgres_dsn's server, connections on the split session store's)`.
 
@@ -388,6 +415,7 @@ class Settings(
         Fleet checks are inert until the operator declares the corresponding ceiling. Every rule
         here raises; guards that must only warn live in their own validators.
         """
+        self._budgets_follow_a_large_window()
         # Only when the operator set it; at its default the trigger is clamped instead, so a
         # small-context deployment setting only the budget still starts.
         if "agent_tool_result_clear_trigger" not in self.model_fields_set:

@@ -856,3 +856,40 @@ def test_the_parse_error_is_escaped_so_it_cannot_forge_a_log_line() -> None:
     broken = invalid_tool_calls(_broken(error=forged))[0]
     assert "\n" not in broken.error, "a raw newline in the parse error reaches the WARNING"
     assert "\\n" in broken.error, "the newline is escaped rather than deleted"
+
+
+def test_an_exhausted_gateway_account_is_its_own_outcome_and_not_an_internal_error() -> None:
+    """HTTP 402 is the gateway saying the account behind the key has no credit left.
+
+    The live Playwright run of 2026-11-04 met it ("in_flight_budget_exhausted") and every turn ended
+    "internal error": a 402 is an `APIStatusError` that no family matched. It is not transient and
+    not the chemist's to fix, so it must read as the operator-side refusal `llm_auth` already is,
+    and be counted under an outcome that tells the operator it is credit, not the key.
+    """
+    from chemclaw.api.runner import _FAILURE_REASONS, _classify
+
+    out_of_credit = _openai_error(
+        "APIStatusError",
+        402,
+        "This request would exceed your available credits given your current in-flight requests.",
+        code="402",
+    )
+    assert classify_model_failure(out_of_credit) == "quota"
+    assert _classify(out_of_credit) == ("llm_auth", False)
+    assert "credit" in _FAILURE_REASONS["llm_auth"]
+    # A neighbouring status stays what it was: a 400 is still the request's own fault.
+    assert classify_model_failure(_openai_error("APIStatusError", 418, "teapot")) == "error"
+
+
+def test_an_exhausted_account_is_logged_at_error_with_the_gateway_named(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operator's line names the host and says credit, never the key or the body."""
+    from chemclaw.agent.model_calls import _record_failure
+
+    caplog.set_level(logging.WARNING)
+    _record_failure(_openai_error("APIStatusError", 402, "out of credits"), 0.1)
+    (line,) = [r for r in caplog.records if "is out of credit" in r.message]
+    assert line.levelno == logging.ERROR
+    assert "internal.example" in line.message
+    assert "402" in line.message
