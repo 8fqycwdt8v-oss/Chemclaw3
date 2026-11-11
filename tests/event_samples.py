@@ -24,6 +24,7 @@ from chemclaw.api.events import (
     QuestionEvent,
     QueuedEvent,
     ResultValue,
+    StreamReadyEvent,
     TokenEvent,
     ToolCallEvent,
     ToolFailedEvent,
@@ -45,14 +46,23 @@ SAMPLES: dict[str, Event] = {
     "tool_call/minimal": ToolCallEvent(tool="predict_pka"),
     "token/full": TokenEvent(text="The pKa is", agent="subagent"),
     "token/minimal": TokenEvent(text="hi"),
-    "job_started/full": JobStartedEvent(job_id="qm-1", kind="calc", plan_step="optimise geometry"),
+    "job_started/full": JobStartedEvent(
+        job_id="qm-1", kind="calc", plan_step="optimise geometry", session_id="s-1"
+    ),
     "job_started/minimal": JobStartedEvent(job_id="qm-1"),
     "tool_queued/full": ToolQueuedEvent(tool="crest", job_id="j-9", state="queued", waiting=3),
     "tool_queued/minimal": ToolQueuedEvent(tool="crest", job_id="j-9", state="running"),
-    "job_completed/full": JobCompletedEvent(job_id="qm-1", summary={"energy": -12.5, "ok": True}),
+    "job_completed/full": JobCompletedEvent(
+        job_id="qm-1", summary={"energy": -12.5, "ok": True}, session_id="s-1"
+    ),
     "job_completed/minimal": JobCompletedEvent(job_id="qm-1"),
-    "job_failed/full": JobFailedEvent(job_id="qm-1", reason="xtb exited 2: SCF not converged"),
+    "job_failed/full": JobFailedEvent(
+        job_id="qm-1", reason="xtb exited 2: SCF not converged", session_id="s-1"
+    ),
     "job_failed/minimal": JobFailedEvent(job_id="qm-1"),
+    "job_failed/cancelled": JobFailedEvent(
+        job_id="qm-1", reason="the job was cancelled", outcome="cancelled", session_id="s-1"
+    ),
     "awaiting_answer/full": AwaitingAnswerEvent(
         request_id="r-1",
         state="waiting",
@@ -61,8 +71,10 @@ SAMPLES: dict[str, Event] = {
         asked_of="chemist@example.org",
         due_at="2026-10-09T08:00:00Z",
         reminders=2,
+        session_id="s-1",
     ),
     "awaiting_answer/minimal": AwaitingAnswerEvent(request_id="r-1"),
+    "stream_ready/full": StreamReadyEvent(cursor="120-45"),
     "capability_degraded/full": CapabilityDegradedEvent(
         connectors=["eln", "durable-jobs (Temporal)"]
     ),
@@ -113,6 +125,7 @@ SAMPLES: dict[str, Event] = {
         author_kind="human",
         author="chemist@example.org",
         call_id="c-2",
+        session_id="s-1",
     ),
     "exhibit/minimal": ExhibitEvent(
         exhibit_id="e-1",
@@ -135,6 +148,9 @@ SAMPLES: dict[str, Event] = {
     "exhibit_draft/minimal": ExhibitDraftEvent(call_id="c-3", op="create", markdown="# R"),
     "error/full": ErrorEvent(
         message="the turn timed out", code="turn_timeout", retryable=True, correlation_id="abc123"
+    ),
+    "error/budget": ErrorEvent(
+        message="user turn budget exhausted (50 turns)", code="budget_exhausted", scope="account"
     ),
     "error/minimal": ErrorEvent(message="failed"),
 }

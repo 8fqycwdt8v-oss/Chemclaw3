@@ -99,6 +99,19 @@ the person actually read. So if you find you need a tool the approved plan does 
 the plan to include it and ask for the new plan to be approved.""")
 
 
+#: Said only where `plan_gate.gate_applies`: the Approve/Decline card is raised by a `write_todos`
+#: call, so a plan written as prose gives the chemist nothing to approve. Live Haiku 5.5 under the
+#: gated `computation` profile asked "Shall I go ahead with this plan?" in prose in three of four
+#: attempts (kind e2e 03, 2026-11-05); owner decision 2026-11-06: the card should show.
+GATE_GUIDANCE = ModelProse("""
+## Plans that need a person's yes
+
+Calculations, jobs and anything that changes stored data run only after a person approves your
+plan. Propose such work by calling write_todos and then stop: that call is what shows them the
+Approve and Decline buttons. A plan written only as prose, or a question such as "shall I run it?",
+gives them nothing to approve.""")
+
+
 def _write_scoped_todos(runtime: ToolRuntime[Any, Any], todos: list[ScopedTodo]) -> Command[Any]:
     """Replace the plan with `todos` — upstream's own effect, over the wider item.
 
@@ -130,10 +143,17 @@ class ScopedTodoListMiddleware(TodoListMiddleware):
     from the instance's attributes (pinned in `tests/test_upstream_surface.py`).
     """
 
-    def __init__(self) -> None:
-        """Take upstream's prompts and description, extend both, and rebind the tool."""
+    def __init__(self, *, gated: bool = False) -> None:
+        """Take upstream's prompts and description, extend both, and rebind the tool.
+
+        Args:
+            gated: Whether the plan gate governs this agent (`plan_gate.gate_applies`); only then
+                does the system prompt carry `GATE_GUIDANCE`.
+        """
         super().__init__()
         self.system_prompt = f"{self.system_prompt}\n{_SCOPE_GUIDANCE}"
+        if gated:
+            self.system_prompt = f"{self.system_prompt}\n{GATE_GUIDANCE}"
         self.tool_description = f"{self.tool_description}\n{_SCOPE_GUIDANCE}"
         self.tools = [
             StructuredTool.from_function(

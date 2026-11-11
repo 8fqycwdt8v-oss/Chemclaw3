@@ -22,6 +22,7 @@ do not treat it as labelled.
 """
 
 import logging
+import re
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -33,7 +34,13 @@ from psycopg.rows import TupleRow
 from chemclaw.core import db
 from chemclaw.core.config import settings
 from chemclaw.core.errors import ChemclawError
-from chemclaw.science.labels.facets import AgentCount, Facet, FacetSelection, FrequencyReport
+from chemclaw.science.labels.facets import (
+    AgentCount,
+    Facet,
+    FacetSelection,
+    FrequencyReport,
+    SimilarName,
+)
 from chemclaw.science.labels.records import CorpusCoverage, ReactionLabel, SpeciesLabel
 from chemclaw.science.labels.vocabulary import SpeciesRole
 
@@ -157,6 +164,14 @@ class LabelIndex:
         self, facet: Facet, version: str, roles: frozenset[SpeciesRole], limit: int
     ) -> FrequencyReport:
         """How often each species appears in each of `roles` across the facet's reactions."""
+        raise NotImplementedError
+
+    async def similar_names(self, version: str, query: str, limit: int = 5) -> list[SimilarName]:
+        """The stored reaction names that share words with `query`, most alike first (`rank_names`).
+
+        For a name facet that matched nothing: the facet is an exact match, so this is how a caller
+        learns what the corpus calls the reaction. Labelled rows only, withheld rows left out.
+        """
         raise NotImplementedError
 
 
@@ -291,6 +306,7 @@ class InMemoryLabelIndex(LabelIndex):
         return FacetSelection(
             rows=labelled[:limit],
             truncated=len(labelled) > limit,
+            matching=len(labelled),
             coverage=CorpusCoverage(
                 labelled=sum(1 for r in scoped if r.labeller_version == version),
                 total=len(scoped),
@@ -304,6 +320,15 @@ class InMemoryLabelIndex(LabelIndex):
         """Roll the selection's species up by role, most common first."""
         selection = await self.select(facet, version, limit)
         return _roll_up(selection, roles)
+
+    async def similar_names(self, version: str, query: str, limit: int = 5) -> list[SimilarName]:
+        """Reference implementation: count the labelled rows' names in Python, then rank them."""
+        counts: dict[str, int] = {}
+        for row in self._rows.values():
+            if row.withheld or row.labeller_version != version or not row.named_reaction:
+                continue
+            counts[row.named_reaction] = counts.get(row.named_reaction, 0) + 1
+        return rank_names(counts, query, limit)
 
 
 # The reaction-row columns `store_labels` may write and `record` must never touch; shared by both so
@@ -653,7 +678,9 @@ class PostgresLabelIndex(LabelIndex):
 
         Two statements because the denominators differ: the selection is over labelled rows matching
         every narrowing, coverage over every row in scope. One row over `limit` is fetched and
-        dropped, so a page that exactly fills the cap is distinguishable from a truncated one.
+        dropped, so a page that exactly fills the cap is distinguishable from a truncated one. A
+        truncated page adds a third, `count(*)`, because `matching` is the answer to "how many" and
+        a capped page cannot give it.
         """
         where, params = _facet_sql(facet)
         params["version"] = version
@@ -673,9 +700,20 @@ class PostgresLabelIndex(LabelIndex):
             rows = rows[:limit]
             species = await self._species_for(cur, [(str(r[0]), str(r[1])) for r in rows])
             coverage = await self._scope_coverage(cur, facet, version)
+            matching = len(rows)
+            if truncated:
+                # The page stopped short of the facet's rows: count them, since the page cannot say.
+                await cur.execute(
+                    "SELECT count(*) FROM reaction_labels r "
+                    f"WHERE labeller_version = %(version)s AND NOT r.withheld{where}",
+                    params,
+                )
+                counted = await cur.fetchone()
+                matching = int(counted[0]) if counted else matching
         return FacetSelection(
             rows=[_label_from_row(r, species[(str(r[0]), str(r[1]))]) for r in rows],
             truncated=truncated,
+            matching=matching,
             coverage=coverage,
         )
 
@@ -690,6 +728,22 @@ class PostgresLabelIndex(LabelIndex):
         """
         selection = await self.select(facet, version, limit)
         return _roll_up(selection, roles)
+
+    async def similar_names(self, version: str, query: str, limit: int = 5) -> list[SimilarName]:
+        """The distinct stored names with their counts, ranked in Python by `rank_names`.
+
+        One grouped read over the labelled rows: a corpus holds hundreds of distinct names, not
+        millions, and ranking in Python keeps both backends on the one rule.
+        """
+        sql = (
+            "SELECT named_reaction, count(*) FROM reaction_labels "
+            "WHERE labeller_version = %(version)s AND NOT withheld AND named_reaction IS NOT NULL "
+            "GROUP BY named_reaction"
+        )
+        async with self._connection() as conn, conn.cursor() as cur:
+            await cur.execute(sql, {"version": version})
+            rows = await cur.fetchall()
+        return rank_names({str(name): int(count) for name, count in rows}, query, limit)
 
     async def _species_for(
         self, cur: Any, keys: list[tuple[str, str]]
@@ -794,6 +848,33 @@ def _facet_sql(facet: Facet) -> tuple[str, dict[str, Any]]:
     return ("".join(f" AND {clause}" for clause in clauses), params)
 
 
+#: Words too common in reaction names to say which reaction a query means.
+_NAME_STOPWORDS = frozenset({"reaction", "reactions", "with", "from", "and", "the"})
+
+
+def rank_names(counts: dict[str, int], query: str, limit: int = 5) -> list[SimilarName]:
+    """The stored names that share words with `query`, most alike first.
+
+    A word is a run of letters or digits of four or more characters, not a stopword. A stored name
+    qualifies when it contains at least as many of the query's words as the query has, less one for
+    a query of three or more words: "Buchwald-Hartwig" finds "N-arylation (Buchwald-Hartwig/...)",
+    and "Heck coupling" does not find "Bromo Suzuki coupling", which shares only a generic word.
+    Ranked by words shared, then by how many reactions carry the name.
+    """
+    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 4]
+    words = [w for w in words if w not in _NAME_STOPWORDS]
+    if not words:
+        return []
+    need = len(words) if len(words) <= 2 else len(words) - 1
+    scored = []
+    for name, count in counts.items():
+        shared = sum(1 for w in words if w in name.lower())
+        if shared >= need:
+            scored.append((shared, count, name))
+    scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
+    return [SimilarName(name=name, reactions=count) for _, count, name in scored[:limit]]
+
+
 def _in_scope(row: ReactionLabel, facet: Facet) -> bool:
     """Whether this row belongs to the facet's *denominator* — the coverage question.
 
@@ -869,6 +950,7 @@ def _roll_up(selection: FacetSelection, roles: frozenset[SpeciesRole]) -> Freque
     return FrequencyReport(
         agents=agents,
         reactions_in_scope=len(selection.rows),
+        reactions_matching=selection.matching,
         coverage=selection.coverage,
         truncated=selection.truncated,
     )

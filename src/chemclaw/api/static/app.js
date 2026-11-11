@@ -225,6 +225,10 @@ function applyEvent(evt, answerEl) {
       // handing model's own account, which is the only record of the decision that exists.
       add("trace", `\u21c4 ${evt.from_agent} \u2192 ${evt.to_agent}: ${evt.reason}`);
       return answerEl;
+    case "stream_ready":
+      // The per-person stream (`GET /events`) saying it is open; carries no news, and this page
+      // follows one conversation's own stream instead.
+      return answerEl;
     case "evidence_source":
       // Zero is the point of this line, not noise to filter: a source that found nothing is the
       // failure D-2026-08-01 went looking for, and it is invisible in the merged evidence list.

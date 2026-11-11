@@ -104,3 +104,48 @@ def test_every_frame_of_a_real_turn_validates_against_the_union() -> None:
         event = TURN_EVENT_ADAPTER.validate_json(data)
         assert event.type == name, f"the SSE event name {name!r} differs from the body's type"
     assert frames[-1][0] == "answer"
+
+
+def test_the_refusals_a_client_must_handle_are_published_with_their_headers() -> None:
+    """The statuses and headers the activity and project surface answers with are in the contract.
+
+    A client generated from the document cannot learn of a status that is not in it: the budget
+    scope header, the event-stream cap, the project cap and what a member's rename gets.
+    """
+    paths = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["paths"]
+
+    def answers(path: str, method: str) -> dict[str, Any]:
+        responses: dict[str, Any] = paths[path][method]["responses"]
+        return responses
+
+    turn = answers("/sessions/{session_id}/messages", "post")["429"]
+    assert set(turn["headers"]) == {"Retry-After", "X-Budget-Scope"}
+    assert turn["headers"]["X-Budget-Scope"]["schema"]["enum"] == ["session", "account"]
+
+    events = answers("/events", "get")
+    assert "Retry-After" in events["429"]["headers"] and "422" in events
+    assert "stream_ready" in events["200"]["description"]
+
+    assert {"403", "404", "501"} <= set(answers("/sessions/{session_id}", "patch"))
+    assert "404" in answers("/sessions", "get")
+    assert "409" in answers("/projects", "post")
+    assert "404" in answers("/projects/{project_id}", "patch")
+    assert "404" in answers("/projects/{project_id}", "delete")
+    # Declaring a status must not replace the validation error FastAPI documents for the route.
+    assert answers("/sessions", "get")["422"]["content"]["application/json"]["schema"]
+
+
+def test_the_activity_snapshot_always_says_whether_it_is_a_record() -> None:
+    """`ActivityOut.durable` is a required boolean: a client never has to guess its absence."""
+    schema = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["components"]["schemas"]
+    activity = schema["ActivityOut"]
+    assert activity["properties"]["durable"]["type"] == "boolean"
+    assert "durable" in activity["required"]
+
+
+def test_the_budget_scope_is_a_closed_pair_on_the_error_event() -> None:
+    """`ErrorEvent.scope` is `session`, `account` or absent: no free text reaches a client."""
+    schema = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["components"]["schemas"]
+    scope = schema["ErrorEvent"]["properties"]["scope"]
+    assert {"type": "null"} in scope["anyOf"], "absent on every other error"
+    assert any(branch.get("enum") == ["session", "account"] for branch in scope["anyOf"])

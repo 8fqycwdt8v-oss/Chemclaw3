@@ -206,6 +206,21 @@ _ERASE: tuple[tuple[str, str], ...] = (
         "DELETE FROM session_turn_remotes "
         f"WHERE actor = ANY(%(actors)s) OR session_id IN ({_SESSION_SCOPED})",
     ),
+    # Which jobs a conversation had running, and who launched them: conversation state. The durable
+    # record of what ran stays in `job_records` (`_RETAINED`).
+    (
+        "job_launches",
+        "DELETE FROM job_launches "
+        f"WHERE actor = ANY(%(actors)s) OR session_id IN ({_SESSION_SCOPED})",
+    ),
+    # A person's own filing of conversations, theirs in anybody's session and everybody's in theirs;
+    # then the folders themselves (a placement cascades from its project too).
+    (
+        "session_placement",
+        "DELETE FROM session_placement "
+        f"WHERE actor = ANY(%(actors)s) OR session_id IN ({_SESSION_SCOPED})",
+    ),
+    ("projects", "DELETE FROM projects WHERE owner = ANY(%(actors)s)"),
     ("session_owners", "DELETE FROM session_owners WHERE owner = ANY(%(actors)s)"),
 )
 

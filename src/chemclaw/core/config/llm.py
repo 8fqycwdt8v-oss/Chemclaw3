@@ -45,6 +45,14 @@ class LlmSettings(BaseSettings):
     # base URL or HTTP client, which would meter every turn at zero. A setting so an endpoint that
     # rejects `stream_options` can turn it off.
     llm_stream_usage: bool = True
+    # Prompt-cache breakpoints on the request (`agent/prompt_cache.py`). Anthropic caches only where
+    # the request marks it, and `ChatOpenAI` marks nothing: the 2026-10-30 live run sent 68.7M input
+    # tokens with zero cache reads. `auto` marks when the model id names an Anthropic model
+    # (`anthropic/...` on OpenRouter, or any id containing `claude`); `on` marks whatever the id
+    # says (a gateway fronting Anthropic under another name); `system` marks only the system
+    # message (a gateway that rejects markers on later messages); `off` marks nothing. Other models
+    # cache by themselves or not at all, and are never sent a marker under `auto`.
+    llm_prompt_cache: Literal["auto", "on", "system", "off"] = "auto"
 
     # A second endpoint to try when the first is down; empty disables failover. Without it one
     # outage fails every turn once `llm_max_retries` is spent. Model and credential default to the

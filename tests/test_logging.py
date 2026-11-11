@@ -1046,6 +1046,20 @@ _QUADRATIC_UNITS = {
 }
 
 
+def _fastest_redaction(text: str, runs: int = 3) -> float:
+    """The shortest of `runs` redactions of `text`, in seconds.
+
+    A super-linear rule is slow on every run; a scheduler pause on a loaded machine lands on one.
+    Taking the fastest keeps the first and drops the second.
+    """
+    fastest = float("inf")
+    for _ in range(runs):
+        start = time.perf_counter()
+        redact_secrets(text)
+        fastest = min(fastest, time.perf_counter() - start)
+    return fastest
+
+
 @pytest.mark.parametrize("groups", [4, 5])
 @pytest.mark.parametrize("header", [name for name, _ in _PEM_RFC1421_HEADERS])
 def test_the_pem_preamble_is_not_exponential_in_its_header_count(header: str, groups: int) -> None:
@@ -1060,9 +1074,7 @@ def test_the_pem_preamble_is_not_exponential_in_its_header_count(header: str, gr
     """
     payload = "-----BEGIN PRIVATE KEY-----" + (header + " " * 40) * groups + "!"
 
-    start = time.perf_counter()
-    redact_secrets(payload)
-    elapsed = time.perf_counter() - start
+    elapsed = _fastest_redaction(payload)
 
     assert elapsed < 0.5, (
         f"{len(payload)} bytes of model-authored text took {elapsed:.3f} s to redact at {groups} "
@@ -1095,17 +1107,11 @@ def test_redaction_cannot_be_made_quadratic_by_a_log_line(unit: str) -> None:
     `_QUADRATIC_UNITS`, whose count is asserted against the rule table. The bound is generous: the
     claim is "not quadratic", not "fast".
     """
-    import time
-
     small = unit * (10_240 // len(unit))
     large = unit * (81_920 // len(unit))  # 8x
 
-    start = time.monotonic()
-    redact_secrets(small)
-    small_seconds = time.monotonic() - start
-    start = time.monotonic()
-    redact_secrets(large)
-    large_seconds = time.monotonic() - start
+    small_seconds = _fastest_redaction(small)
+    large_seconds = _fastest_redaction(large)
 
     assert large_seconds < 2.0, f"80 KB of adversarial {unit!r} took {large_seconds:.2f}s"
     # 8x the input; quadratic would be ~64x. Wide margin for a noisy machine, and the denominator is

@@ -11,6 +11,7 @@ import asyncio
 import os
 import signal
 import sys
+from datetime import timedelta
 
 from temporalio.testing import WorkflowEnvironment
 
@@ -26,7 +27,10 @@ async def serve(port: int) -> None:
         stop.set()
 
     watcher = asyncio.create_task(parent_gone())
-    environment = await WorkflowEnvironment.start_local(port=port)
+    # 60 s, not the SDK's 5 s: a busy CI runner lost a start inside 5 s (run 607).
+    environment = await WorkflowEnvironment.start_local(
+        port=port, dev_server_startup_timeout=timedelta(seconds=60)
+    )
     print("ready", flush=True)
     await stop.wait()
     await environment.shutdown()

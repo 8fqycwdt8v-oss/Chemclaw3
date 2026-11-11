@@ -918,6 +918,7 @@ def test_job_pushback_streams_completed_events(monkeypatch) -> None:  # type: ig
             "type": "job_completed",
             "job_id": "qm-1",
             "summary": {"job_id": "qm-1", "converged": True},
+            "session_id": session_id,
         }
     ]
 
@@ -970,6 +971,7 @@ def test_pushback_streams_a_question_waiting_on_a_person(monkeypatch) -> None:  
             "asked_of": "process-chemist",
             "due_at": "2026-09-06T00:00:00Z",
             "reminders": 0,
+            "session_id": session_id,
         }
     ]
     # The kind really is claimed, rather than the payload merely being mapped: a route that mapped
@@ -1021,6 +1023,7 @@ def test_pushback_streams_an_expired_question(monkeypatch) -> None:  # type: ign
             "asked_of": "",
             "due_at": "",
             "reminders": 3,
+            "session_id": session_id,
         }
     ]
 
@@ -1185,6 +1188,42 @@ def test_pushback_reports_the_newest_state_of_a_collapsed_backlog(monkeypatch) -
         "the collapse kept the oldest frame of the run, so the client was told the question had "
         f"been chased {events[0]['reminders']} times when it had been chased 14"
     )
+
+
+def test_a_batch_ends_on_the_requests_true_latest_state() -> None:
+    """waiting, expired, waiting: the last frame sent is the newest, whatever came first.
+
+    The survivors of one request are emitted in the order they last occurred; a request's group
+    still sits where the request first appeared, so two requests keep their order.
+    """
+    from chemclaw.agent.session_events import SessionEvent
+    from chemclaw.api.routes.streams import newest_per_state
+    from chemclaw.durable.awaiting import AWAITING_KIND
+
+    def row(request_id: str, state: str, event_id: int) -> SessionEvent:
+        return SessionEvent(
+            session_id="s",
+            kind=AWAITING_KIND,
+            payload={"request_id": request_id, "state": state},
+            event_id=event_id,
+        )
+
+    batch = [
+        row("a", "waiting", 1),
+        row("b", "waiting", 2),
+        row("a", "expired", 3),
+        row("a", "waiting", 4),
+        SessionEvent(session_id="s", kind="exhibit", payload={}, event_id=5),
+    ]
+    assert [
+        (e.kind, e.payload.get("request_id"), e.payload.get("state"), e.event_id)
+        for e in newest_per_state(batch)
+    ] == [
+        (AWAITING_KIND, "a", "expired", 3),
+        (AWAITING_KIND, "a", "waiting", 4),
+        (AWAITING_KIND, "b", "waiting", 2),
+        ("exhibit", None, None, 5),
+    ]
 
 
 def test_pushback_does_not_collapse_two_different_requests(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -1783,6 +1822,7 @@ def test_a_concurrent_burst_cannot_overrun_the_budget_by_more_than_the_permits(
             assert last["type"] in ("error", "429"), stream
             if last["type"] == "error":
                 assert last["code"] == "budget_exhausted", last
+                assert last["scope"] == "account", last
         booked = app.state.budget._users.get("u1")
         assert booked is not None and booked.turns == 1, booked
 
@@ -2203,6 +2243,9 @@ def test_every_session_scoped_route_is_ownership_gated() -> None:
         # 404 either way, so a stranger cannot learn which ids exist.
         ("/sessions/{session_id}/fork", "POST"),
         ("/sessions/{session_id}", "DELETE"),
+        # Rename (owner only) and file in one's own project (anyone in it): `tests/test_projects.py`
+        # covers what each may do; a stranger is 404 here like everywhere.
+        ("/sessions/{session_id}", "PATCH"),
         # Who else may reach the session (`D-2026-09-27-in-a-shared-session-the-sender-governs`).
         # A stranger is 404 on all three like every route above; what a *member* may do on them —
         # and on delete, fork and stop above — is `tests/test_shared_sessions.py`'s subject.
@@ -2219,6 +2262,7 @@ def test_every_session_scoped_route_is_ownership_gated() -> None:
         ("/sessions/{session_id}/exhibits", "GET"),
         ("/sessions/{session_id}/exhibits", "POST"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}", "GET"),
+        ("/sessions/{session_id}/exhibits/{exhibit_id}", "DELETE"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/revisions", "GET"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/revisions", "POST"),
         ("/sessions/{session_id}/exhibits/{exhibit_id}/diff", "GET"),

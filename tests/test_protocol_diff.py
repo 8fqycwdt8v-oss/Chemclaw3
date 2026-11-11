@@ -300,14 +300,18 @@ def test_a_diff_costs_what_the_answer_is_worth_and_not_what_the_document_weighs(
     before = _at_the_count_ceilings(2.0)
     after = _at_the_count_ceilings(3.0)
 
-    start = time.perf_counter()
-    flatten(before.model_dump(mode="json"))
-    flatten(after.model_dump(mode="json"))
-    unavoidable = time.perf_counter() - start
+    # Fastest of three runs each, so one scheduler pause on a loaded runner cannot fail the ratio
+    # (0.97 s against 0.14 s on main run 950); an unsorted whole-document diff is slow in every run.
+    unavoidable = whole = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        flatten(before.model_dump(mode="json"))
+        flatten(after.model_dump(mode="json"))
+        unavoidable = min(unavoidable, time.perf_counter() - start)
 
-    start = time.perf_counter()
-    changes = diff_designs(before, after)
-    whole = time.perf_counter() - start
+        start = time.perf_counter()
+        changes = diff_designs(before, after)
+        whole = min(whole, time.perf_counter() - start)
 
     assert changes.paths == ["base.charge.c1.equivalents"]
     assert whole < 4 * unavoidable, f"{whole:.3f}s against {unavoidable:.3f}s of flattening"

@@ -27,6 +27,7 @@ from langgraph.channels.last_value import LastValue
 from langgraph.channels.untracked_value import UntrackedValue
 
 from chemclaw.core.config import settings
+from chemclaw.core.result_handle import without_leaked_handles
 
 #: The attribute `agent/turn_graph.py` stamps on a compiled mesh, naming how many namespace frames a
 #: turn's own agent sits behind; `api/graph_stream.root_depth` reads it. Defined here because
@@ -241,11 +242,12 @@ def answer_text(result: Any) -> str:
     `""`.
 
     Shared by `cli/chat.py` and `durable/template_activities.py`. Blocks are joined and coerced with
-    `str` so no content shape fails a caller.
+    `str` so no content shape fails a caller. Result handles the model quoted are removed
+    (`core.result_handle.without_leaked_handles`).
     """
     for message in reversed(result.get("messages") or []):
         if isinstance(message, HumanMessage):
             break
         if isinstance(message, AIMessage) and (text := _text_of(message)):
-            return text
+            return without_leaked_handles(text)
     return ""

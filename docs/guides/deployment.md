@@ -153,7 +153,7 @@ and an HTML-sandbox port, plus two Routes on two hosts (`Chemclaw3_ui:deploy/ope
 
 ### 2.2 PostgreSQL
 
-- **Version.** The development stack runs `pgvector/pgvector:pg16` (`infra/docker-compose.yml`), and
+- **Version.** The development stack runs `pgvector/pgvector:0.8.7-pg16` (`infra/docker-compose.yml`), and
   that is the tested version. The grants file assumes PostgreSQL 15+ semantics for schema `public`
   (`infra/sql/grants/app_privileges.sql`).
 - **Extensions.** `vector` and `pg_trgm`. The migrations issue `CREATE EXTENSION IF NOT EXISTS` for
@@ -945,7 +945,7 @@ Work through these in order. Each step names what a failure there points to.
 
 | Goal | Command | What it does |
 |---|---|---|
-| Dependencies only | `make up` | Postgres (`pgvector/pgvector:pg16`) and Temporal (`temporalio/auto-setup:1.25.2`) with its UI on `localhost:8081` (`infra/docker-compose.yml`) |
+| Dependencies only | `make up` | Postgres (`pgvector/pgvector:0.8.7-pg16`) and Temporal (`temporalio/auto-setup:1.25.2`) with its UI on `localhost:8081` (`infra/docker-compose.yml`) |
 | Schema | `make db-migrate && make db-grants` | migrations, message conversion and grants against `CHEMCLAW_POSTGRES_DSN` |
 | Live processes on the host | `make live-infra`, `make live-up`, `make live-status`, `make live-probes` | connectors, workers and front door as processes (`infra/live/`). Without a gateway this uses `chemclaw.cli.mock_llm` on loopback. |
 | Terminal chat | `make chat` | needs `CHEMCLAW_LLM_BASE_URL` reachable |

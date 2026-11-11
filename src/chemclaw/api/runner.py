@@ -97,6 +97,7 @@ from chemclaw.core.logging import log_event
 from chemclaw.core.metrics import METRICS
 from chemclaw.core.metrics_bridge import degraded
 from chemclaw.core.model_prose import ModelProse
+from chemclaw.core.result_handle import without_leaked_handles
 from chemclaw.core.session_context import (
     reset_current_session_id,
     set_current_session_id,
@@ -172,7 +173,8 @@ def _classify(error: BaseException) -> tuple[ErrorCode, bool]:
     if model_failure in _PROVIDER_FAILURES:
         return "llm_timeout", True
     # A 401/403 from the gateway is a credential an operator must fix; retrying cannot succeed.
-    if model_failure == "auth":
+    # An exhausted account (402) is the same shape: an operator's to fix; a retry cannot succeed.
+    if model_failure in ("auth", "quota"):
         return "llm_auth", False
     if isinstance(error, ConnectionError):
         return "storage_unavailable", True
@@ -790,8 +792,12 @@ class _TurnLedger:
 
     @property
     def answer_text(self) -> str:
-        """The supervisor's own prose, which is both the answer and what the transcript stores."""
-        return "".join(self.answer_parts)
+        """The supervisor's own prose, which is both the answer and what the transcript stores.
+
+        Without the result handles the model quoted (`core.result_handle.without_leaked_handles`):
+        the streamed tokens are the model's words, the answer a chemist keeps is not.
+        """
+        return without_leaked_handles("".join(self.answer_parts))
 
     @property
     def ttft_seconds(self) -> float | None:
@@ -1486,8 +1492,9 @@ _FAILURE_REASONS: dict[ErrorCode, str] = {
     ),
     # Not the chemist's to fix and not temporary, so it says both — and names who can fix it.
     "llm_auth": (
-        "The model provider refused this deployment's credentials, so no turn can run until an "
-        "operator fixes them; asking again will not help, so please report it"
+        "The model provider refused this deployment's credentials or its account is out of credit, "
+        "so no turn can run until an operator fixes it; asking again will not help, so please "
+        "report it"
     ),
     "storage_unavailable": (
         "The turn could not be completed because its database was unavailable; try again in a "
