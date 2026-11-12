@@ -38,8 +38,8 @@
       "tokens": 3292
     },
     "on-demand": {
-      "entries": 115,
-      "tokens": 105746
+      "entries": 116,
+      "tokens": 105817
     }
   },
   "entries": [
@@ -2271,6 +2271,15 @@
       "also_counted_in": [
         "tool:write_todos"
       ]
+    },
+    {
+      "id": "prose:chemclaw.agent.research_tools:_COVERAGE",
+      "kind": "prose-constant",
+      "owner": "src/chemclaw/agent/research_tools.py:_COVERAGE",
+      "residence": "on-demand",
+      "tokens": 71,
+      "chars": 266,
+      "sha256": "e3c4993d284f961c"
     },
     {
       "id": "prose:chemclaw.agent.subagents:HELPER_BRIEF",

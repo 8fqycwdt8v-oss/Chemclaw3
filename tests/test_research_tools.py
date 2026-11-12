@@ -449,3 +449,58 @@ def test_a_share_authors_wikilink_reaches_the_model_as_its_target_only(tmp_path:
     text = " ".join(chunk.content for chunk in chunks)
     assert "[[" not in text, text
     assert "reaction-secret" in text and "reaction-other" in text
+
+
+def _bound(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Make `names` the connector tools this deployment binds."""
+    monkeypatch.setattr(research_tools, "connector_tool_names", lambda: list(names))
+
+
+def test_a_sweep_says_what_it_read_and_names_the_corpus_tools_that_are_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sweep ends with a coverage line: the sources it asked and the tools for what it did not.
+
+    The live run answered "no precedent" from 40 curated notes while the reaction corpus held
+    thousands of records, because nothing in the result said the sweep had not looked there.
+    """
+    _seed_graph(tmp_path)
+    monkeypatch.setattr(settings, "knowledge_dir", str(tmp_path))
+    _bound(monkeypatch, "similar_reactions", "reagent_frequency", "unrelated_tool")
+
+    sweep = asyncio.run(gather_evidence("yield"))
+
+    assert sweep.chunks, "sanity: the sweep found something, so the line is not only an empty-case"
+    assert sweep.coverage.startswith("Read: graph.")
+    # Only the corpus tools this deployment binds, never one it lacks or one that is not a corpus.
+    assert "`similar_reactions`" in sweep.coverage and "`reagent_frequency`" in sweep.coverage
+    assert "substrate_precedent" not in sweep.coverage and "unrelated_tool" not in sweep.coverage
+    # It reaches the model: a pydantic tool return arrives as its repr.
+    assert "coverage" in repr(sweep) and sweep.model_dump()["coverage"] == sweep.coverage
+
+
+def test_the_coverage_line_lists_the_fingerprint_source_when_an_anchor_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line names every source the sweep asked, so an anchored sweep reads differently."""
+    _seed_graph(tmp_path)
+    monkeypatch.setattr(settings, "knowledge_dir", str(tmp_path))
+    store = _seed_store()
+    monkeypatch.setattr(research_tools, "_reaction_store", lambda: store)
+    _bound(monkeypatch, "similar_reactions")
+
+    sweep = asyncio.run(gather_evidence("yield", reaction_smiles=_ESTER))
+
+    assert sweep.coverage.startswith("Read: graph, reaction-fingerprint.")
+
+
+def test_no_coverage_line_points_at_a_corpus_tool_nothing_binds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no corpus tool bound the line is empty: it would only name data nobody can reach."""
+    _seed_graph(tmp_path)
+    monkeypatch.setattr(settings, "knowledge_dir", str(tmp_path))
+    _bound(monkeypatch, "unrelated_tool")
+
+    assert asyncio.run(gather_evidence("yield")).coverage == ""
+    assert research_tools.coverage_line(["graph"]) == ""
