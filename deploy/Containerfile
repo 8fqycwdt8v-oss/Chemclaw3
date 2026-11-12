@@ -58,7 +58,12 @@ USER 0
 # -87018) whose fixed build 22.23.4 is not in the UBI9 repositories yet (`dnf -y update` leaves
 # 22.23.2, measured in the base image). Removing the unused runtime ends this class of finding
 # rather than suppressing it id by id; the guard keeps the build working if Red Hat drops node.
-RUN dnf -y update && dnf install -y git rsync util-linux \
+#
+# `ERRATA_DATE` (the build day, passed by `image.yml`) is this layer's cache key. Without it BuildKit
+# reuses the layer while the base digest is unchanged, so errata published after the first build
+# never arrive and the scan fails on advisories `dnf` could already fix.
+ARG ERRATA_DATE=undated
+RUN echo "errata as of ${ERRATA_DATE}" && dnf -y update && dnf install -y git rsync util-linux \
     && { if rpm -q nodejs >/dev/null 2>&1; then dnf -y remove nodejs nodejs-libs nodejs-docs nodejs-full-i18n npm; fi; } \
     && dnf clean all \
     && pip install --no-cache-dir --upgrade pip setuptools \
