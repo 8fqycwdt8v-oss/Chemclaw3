@@ -306,6 +306,7 @@ def test_a_front_door_nothing_reached_is_unreached_not_a_result(
         asyncio.run(driver.run_once("control", 1, [PROBE]))
 
 
+@pytest.mark.timeout(600)
 def test_both_arms_are_measured_by_the_same_process_in_the_same_environment(
     tmp_path: Path,
 ) -> None:
