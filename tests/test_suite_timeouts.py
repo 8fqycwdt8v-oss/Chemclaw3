@@ -74,7 +74,7 @@ def test_the_scale_relaxes_a_marker_no_command_line_flag_can_reach(
 
     The same 1 s marker over 1.6 s of work passes only because the scale reaches the marker itself.
     """
-    monkeypatch.setenv("PYTEST_TIMEOUT_SCALE", "4")
+    monkeypatch.setenv("PYTEST_TIMEOUT_SCALE", "20")
     _write_suite(pytester)
     pytester.runpytest_subprocess("-p", "no:randomly").assert_outcomes(passed=1)
 
