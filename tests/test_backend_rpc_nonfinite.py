@@ -37,8 +37,12 @@ _PROBE = textwrap.dedent(
 
     import uvicorn
     from chemclaw_contracts.rpc import WireRequest
-    from mcp.server.fastmcp import FastMCP
     from mcp_server_kit import connector_app
+
+    try:  # the sibling's mcp 2.x renamed FastMCP to MCPServer
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP
 
 
     class OverflowRequest(WireRequest):
