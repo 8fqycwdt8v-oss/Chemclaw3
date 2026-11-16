@@ -206,7 +206,7 @@ def has_writer_checkout(repo_dir: str | None = None) -> bool:
     transient failure the write reports itself.
     """
     repo = settings.note_repo_dir if repo_dir is None else repo_dir
-    if is_the_processes_own_checkout(repo):
+    if not repo or is_the_processes_own_checkout(repo):
         return False
     return (Path(repo).resolve() / ".git").is_dir()
 
