@@ -362,6 +362,8 @@ packages = ["src/chemclaw"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+# Third-party Claude Code skills copied in unchanged (see each SOURCE.md); not our code.
+extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
 # Pragmatic-but-strict: correctness, bugs, imports, comprehensions, pyupgrade,

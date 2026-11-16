@@ -1,0 +1,1 @@
+Source: https://github.com/anthropics/skills (skills/mcp-builder), commit e4bb5d9, copied 2026-11-16 unchanged. Licence in LICENSE.txt. The optional evaluation scripts call the Anthropic API (ANTHROPIC_API_KEY).
