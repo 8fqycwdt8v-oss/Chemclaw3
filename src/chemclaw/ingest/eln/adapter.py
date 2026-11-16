@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 
 from chemclaw.core.errors import ChemclawError
 from chemclaw.ingest.eln.ord import OrdReaction
-from chemclaw.ingest.rejections import forget_refusals, stored_entry_ids
 
 _LATE_ARRIVAL_NAMES_LOGGED = 10
 
@@ -155,6 +154,10 @@ async def settle_late_arrivals(
     """
     if not candidates:
         return []
+    # Imported here: the ledger pulls in the database driver, which listing the active sources must
+    # not load (`tests/test_datasource_isolation.py`).
+    from chemclaw.ingest.rejections import forget_refusals, stored_entry_ids
+
     stored = await stored_entry_ids(source, [candidate.entry_id for candidate in candidates])
     if not stored:
         return [candidate.name for candidate in candidates]
