@@ -73,3 +73,55 @@ vulnerabilities:
       urllib3 2.7.0 vendored inside pip 26.2.1 (the current release); the application venv pins
       the fixed 2.8.0. Reached only by running pip, which this image never does at runtime.
     expired_at: 2027-01-31
+  # **krb5 (krb5-libs, krb5-devel, libkadm5): fixed in 1.21.1-10.el9_9.2, which the UBI repositories do not yet serve.**
+  # Measured 2026-11-15/16: the CI image scan reported these 14 HIGH advisories against 1.21.1-10.el9_8.1,
+  # and `dnf list --showduplicates krb5-libs` in a freshly pulled base image offers nothing newer than that
+  # build, so the `dnf -y update` in deploy/Containerfile already applies everything Red Hat publishes.
+  # Same class as the Node.js finding removed on 2026-11-10, but the libraries cannot be removed:
+  # `dnf remove krb5-libs` is refused because libcurl-minimal (and so dnf itself) requires them. No Kerberos
+  # service (KDC, kadmin) runs in this image. Short expiry on purpose: drop all 14 entries when the
+  # repositories serve 10.el9_9.2.
+  - id: CVE-2026-107364
+    statement: &krb5 >-
+      krb5 1.21.1-10.el9_8.1, the newest build the UBI repositories serve; fixed in 10.el9_9.2, not
+      yet published. No Kerberos service runs in this image.
+    expired_at: 2026-12-15
+  - id: CVE-2026-112315
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112316
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112317
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112318
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112319
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112320
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112321
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112322
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-112323
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-118380
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-119079
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-71199
+    statement: *krb5
+    expired_at: 2026-12-15
+  - id: CVE-2026-71200
+    statement: *krb5
+    expired_at: 2026-12-15
