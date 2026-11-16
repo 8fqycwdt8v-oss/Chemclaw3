@@ -1,0 +1,1 @@
+Source: https://github.com/temporalio/skill-temporal-developer, commit 0d07476, copied 2026-11-16. MIT licence (LICENSE). Only references/core, references/python and references/integrations.md were copied; links in SKILL.md to other languages (go, java, typescript, ...) are dead on purpose.

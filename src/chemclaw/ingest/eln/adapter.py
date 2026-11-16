@@ -10,7 +10,7 @@ import inspect
 from datetime import UTC, datetime
 from logging import Logger
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -116,6 +116,56 @@ def is_late_arrival(path: Path, floor: datetime) -> bool:
     except OSError:
         return False
     return mtime >= floor
+
+
+class LateCandidate(NamedTuple):
+    """One export file that looks late: payload older than the floor, file newer than it."""
+
+    name: str
+    # The ledger key a refusal of this file is filed under: the file stem.
+    stem: str
+    # The id the file claims, which is what the record store keys the stored row by.
+    entry_id: str
+
+
+async def settle_late_arrivals(
+    source: str, candidates: list[LateCandidate], refused: dict[str, str]
+) -> list[str]:
+    """Keep only the candidates whose entry is not stored; drop the rest from `refused`.
+
+    `is_late_arrival` only sees a file's mtime, and an mtime says when a file was written, not
+    whether anyone ingested it: a bulk copy or restore stamps every file recent and leaves its
+    payload old, so a corpus ingested by a backfill looked late on every scheduled run, and the
+    rejection ledger (which the agent reads as "this record was refused") filled with entries that
+    are stored. A file is late only when nothing was stored under its id, because only then is a
+    record actually missing. A stored entry's old ledger row is withdrawn here too, so the rows an
+    earlier run filed heal on the next sync.
+
+    An amendment moves the entry's `modified` stamp and so is fetched in the window, never judged
+    here; the stored check cannot hide a changed file whose source keeps its stamps still.
+
+    Args:
+        source: the data source's name, the ledger and record store's `source`.
+        candidates: the files `is_late_arrival` flagged, in scan order.
+        refused: the scan's refusals keyed by ledger key; stored candidates are removed in place.
+
+    Returns:
+        The names of the files that are really late, in scan order.
+    """
+    if not candidates:
+        return []
+    # Imported here: the ledger pulls in the database driver, which listing the active sources must
+    # not load (`tests/test_datasource_isolation.py`).
+    from chemclaw.ingest.rejections import forget_refusals, stored_entry_ids
+
+    stored = await stored_entry_ids(source, [candidate.entry_id for candidate in candidates])
+    if not stored:
+        return [candidate.name for candidate in candidates]
+    already = [candidate for candidate in candidates if candidate.entry_id in stored]
+    for candidate in already:
+        refused.pop(candidate.stem, None)
+    await forget_refusals(source, [candidate.stem for candidate in already])
+    return [candidate.name for candidate in candidates if candidate.entry_id not in stored]
 
 
 def warn_late_arrivals(logger: Logger, source: str, names: list[str]) -> None:

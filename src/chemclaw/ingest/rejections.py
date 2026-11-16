@@ -82,6 +82,13 @@ DELETE FROM ingest_rejections
 WHERE source = %(source)s AND entry_id = ANY(%(entry_ids)s)
 """
 
+# Which of these entry ids the source has stored: the question the late-arrival check asks before it
+# files a refusal (`stored_entry_ids`).
+_STORED = """
+SELECT reaction_id FROM reaction_records
+WHERE ingest_source = %(source)s AND reaction_id = ANY(%(entry_ids)s)
+"""
+
 # `count(*) OVER ()` returns the total in the same scan and snapshot as the rows.
 #
 # A refusal is not served once the same source stored the same entry id at or after it, covering
@@ -219,6 +226,39 @@ async def forget_refusals(source: str, entry_ids: Sequence[str]) -> None:
             source,
             exc,
         )
+
+
+async def stored_entry_ids(source: str, entry_ids: Sequence[str]) -> set[str]:
+    """Which of `entry_ids` `source` has already stored as a reaction record.
+
+    The late-arrival check asks this before it refuses a file: an export whose payload predates the
+    run's floor but whose entry is stored was ingested by an earlier run (or a backfill), so it
+    arrived nowhere near late and a refusal would describe a record that is present. Withdrawn
+    records count as stored: the entry was ingested, and its withdrawal is the source's own word.
+
+    Never raises. When the database cannot answer, nothing is reported stored, which keeps the
+    previous behaviour (the file is refused, as a late arrival always was) rather than hiding a
+    file that may really be missing.
+    """
+    if not entry_ids:
+        return set()
+    params = {"source": source, "entry_ids": [_storable(entry_id) for entry_id in entry_ids]}
+    try:
+        async with db.connection(
+            settings.postgres_dsn, operation="ingest_rejections.stored"
+        ) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(_STORED, params)
+                return {row[0] for row in await cur.fetchall()}
+    except Exception as exc:
+        logger.warning(
+            "could not check which of %d late-arriving entr(y/ies) source %r has already stored "
+            "(%s); reporting them all as late",
+            len(entry_ids),
+            source,
+            exc,
+        )
+        return set()
 
 
 async def _evict(cursor: psycopg.AsyncCursor[TupleRow], source: str) -> int:

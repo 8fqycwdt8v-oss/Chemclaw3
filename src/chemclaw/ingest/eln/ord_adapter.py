@@ -25,12 +25,14 @@ from chemclaw.core.config import settings
 from chemclaw.core.reagents import resolve_compound_name
 from chemclaw.ingest.eln.adapter import (
     ElnMappingError,
+    LateCandidate,
     RawEntry,
     entry_id_or_stem,
     entry_window,
     is_late_arrival,
     parse_iso_utc,
     refuse_colliding_ids,
+    settle_late_arrivals,
     warn_late_arrivals,
 )
 from chemclaw.ingest.eln.ord import (
@@ -127,7 +129,11 @@ class OrdJsonAdapter:
             report_late_arrivals: Whether `since` is the run's floor, so a late-arriving file behind
             it may be reported. False on a continuation chunk — see `is_late_arrival`.
         """
-        entries, late, refused = await asyncio.to_thread(self._scan, since, report_late_arrivals)
+        entries, candidates, refused = await asyncio.to_thread(
+            self._scan, since, report_late_arrivals
+        )
+        # An old payload in a new file is late only if nothing was stored under its id.
+        late = await settle_late_arrivals(self._source, candidates, refused)
         # Named by the source, not the format, so two ORD drop directories log distinguishable
         # lines.
         warn_late_arrivals(logger, self._source, late)
@@ -136,7 +142,7 @@ class OrdJsonAdapter:
 
     def _scan(
         self, since: datetime, report_late_arrivals: bool
-    ) -> tuple[list[RawEntry], list[str], dict[str, str]]:
+    ) -> tuple[list[RawEntry], list[LateCandidate], dict[str, str]]:
         """The whole blocking read, in one synchronous function so one thread can hold it.
 
         Args:
@@ -144,11 +150,11 @@ class OrdJsonAdapter:
             since: the window floor; messages at or after it are returned.
 
         Returns:
-            The entries in the window oldest first, the names of the late arrivals, and the refusals
-            to file.
+            The entries in the window oldest first, the files that look late (not yet checked
+            against the record store; see `settle_late_arrivals`), and the refusals to file.
         """
         entries: list[RawEntry] = []
-        late: list[str] = []
+        late: list[LateCandidate] = []
         # entry id -> why it was refused. A dict, because one file is refused once per fetch and
         # the ledger is keyed the same way.
         refused: dict[str, str] = {}
@@ -188,7 +194,7 @@ class OrdJsonAdapter:
                     )
                 )
             elif report_late_arrivals and is_late_arrival(path, since):
-                late.append(path.name)
+                late.append(LateCandidate(path.name, path.stem, entry_id))
                 refused[path.stem] = (
                     f"{path.name} arrived after the sync cursor but carries an older timestamp "
                     f"({created.isoformat()}), so no scheduled run will fetch it; re-run the sync "
