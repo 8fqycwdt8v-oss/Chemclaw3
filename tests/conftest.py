@@ -241,6 +241,20 @@ def loopback_dev_posture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(heap, "freeze_startup_heap", lambda component: None)
 
 
+@pytest.fixture(autouse=True)
+def a_knowledge_writer_clone_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run tests as a deployment that has a clone to commit notes into.
+
+    Without one the agent withholds `record_knowledge_note`, `record_failure` and
+    `record_confirmed_answer` (`chemclaw_agent.withheld_tool_names`), and the test checkout, which
+    is its own `note_repo_dir`, has none. `tests/test_withheld_write_tools.py` puts the real
+    predicate back to test the withholding.
+    """
+    monkeypatch.setattr(
+        "chemclaw.agent.chemclaw_agent.has_writer_checkout", lambda repo_dir=None: True
+    )
+
+
 def timeout_scale() -> float:
     """How much slack every per-test wall-clock cap gets on this machine (default 1.0).
 

@@ -197,6 +197,20 @@ def _require_dedicated_checkout(repo_dir: str) -> None:
         )
 
 
+def has_writer_checkout(repo_dir: str | None = None) -> bool:
+    """Whether `repo_dir` (default `note_repo_dir`) is a clone a note write could open.
+
+    The refusals a write would meet first, asked in advance: not the process's own checkout and
+    not a linked worktree (`_require_dedicated_checkout`), and a real `.git` directory to hold the
+    submit lock (`_checkout_lock`). It says nothing of the remote: an unreachable one is a
+    transient failure the write reports itself.
+    """
+    repo = settings.note_repo_dir if repo_dir is None else repo_dir
+    if not repo or is_the_processes_own_checkout(repo):
+        return False
+    return (Path(repo).resolve() / ".git").is_dir()
+
+
 # Phrases git or a forge prints when the remote refused this credential rather than being
 # unreachable; matched lower-cased. Covers GitHub/OpenSSH, GitLab, Bitbucket and Azure DevOps.
 # Bare status codes are excluded on purpose: `403` is also a rate limit, and classifying a

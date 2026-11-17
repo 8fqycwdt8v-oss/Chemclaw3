@@ -7,6 +7,8 @@ tools:
   - record_knowledge_note
   - record_confirmed_answer
   - suggest_next_experiment
+requires:
+  - record_knowledge_note
 ---
 
 # Knowledge-graph write
