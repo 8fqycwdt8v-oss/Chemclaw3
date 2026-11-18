@@ -591,14 +591,23 @@ def test_the_bundles_this_floor_cannot_measure_are_exactly_the_ones_it_names() -
 #: token count in this repository's estimator.
 _SIBLING_DUMP = """
 import asyncio, importlib, json, sys
-from mcp.shared.memory import create_connected_server_and_client_session
+
+try:  # the sibling's mcp 2.x dropped the in-memory session helper for `mcp.client.Client`
+    from mcp.client import Client
+
+    def connect(server):
+        return Client(server)
+except ImportError:
+    from mcp.shared.memory import create_connected_server_and_client_session as connect
 
 
 async def dump(name):
     server = importlib.import_module("chemclaw_mcp_%s.tools" % name).server
-    async with create_connected_server_and_client_session(server) as session:
+    async with connect(server) as session:
         listed = await session.list_tools()
-        return [t.model_dump(mode="json", exclude_none=True) for t in listed.tools]
+        return [
+            t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in listed.tools
+        ]
 
 
 print(json.dumps({name: asyncio.run(dump(name)) for name in sys.argv[1:]}))
