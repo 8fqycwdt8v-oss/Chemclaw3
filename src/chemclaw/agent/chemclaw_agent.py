@@ -42,6 +42,7 @@ from chemclaw.core.tool_registry import (
     registered_tools,
 )
 from chemclaw.exhibits.models import EXHIBIT_TOOLS
+from chemclaw.kg.git_writer import has_writer_checkout
 
 # Re-exported (the `as` makes it explicit to mypy) so `connectors/registry` can read every name
 # space from here over the existing `connectors -> agent` edge.
@@ -49,6 +50,12 @@ from chemclaw.templates.registry import (
     template_tool_names as template_tool_names,
 )
 from chemclaw.templates.registry import template_tools
+
+#: The tools whose body commits a note through `kg.git_writer.default_writer`, so cannot work
+#: without a clone of the knowledge repo. The preference tools write Postgres and are not here.
+GIT_NOTE_WRITE_TOOLS: frozenset[str] = frozenset(
+    {"record_knowledge_note", "record_failure", "record_confirmed_answer"}
+)
 
 
 @dataclass(frozen=True)
@@ -492,6 +499,19 @@ def advertised_tool_names(profile: str | AgentProfile | None = None) -> frozense
     return _advertised_names(prof, _capability_tools(prof))
 
 
+def withheld_note_writers(profile: str | AgentProfile | None = None) -> frozenset[str]:
+    """The note-writing tools `profile` lists (or, listing nothing, would be offered) and has not.
+
+    What `advertised_tool_names` leaves out when `note_repo_dir` holds no clone. For a check of the
+    declared tree (`agent.template_surface.write_tool_problems`), which must not read a checkout
+    without a clone as a profile that never offered them.
+    """
+    prof = profile if isinstance(profile, AgentProfile) else get_profile(profile)
+    if prof.tool_names is None:
+        return GIT_NOTE_WRITE_TOOLS
+    return GIT_NOTE_WRITE_TOOLS & prof.tool_names
+
+
 def _advertised_names(profile: AgentProfile, inprocess: list[Any]) -> frozenset[str]:
     """The advertised names, given this profile's already-resolved in-process tools.
 
@@ -708,8 +728,10 @@ def declared_tool_names() -> set[str]:
         available_tool_names()
         | set(declared_connector_tool_names())
         | set(template_tool_names(declared=True))
-        # The artefact tools are this tree's whether or not a deployment switched them off.
+        # The artefact tools are this tree's whether or not a deployment switched them off, and the
+        # note writers whether or not it provisioned a clone for them.
         | EXHIBIT_TOOLS
+        | GIT_NOTE_WRITE_TOOLS
     )
 
 
@@ -811,8 +833,10 @@ def _register_generated_tools() -> list[CapabilityTool]:
 def withheld_tool_names() -> set[str]:
     """Tools this deployment declares and does not bind, read at the moment of asking.
 
-    Template launchers whose opt-in capability is off, job launchers the deployment cannot run, and
-    the artefact tools when `agent_exhibits_enabled` is off. Applied where the registry is read, not
+    Template launchers whose opt-in capability is off, job launchers the deployment cannot run, the
+    artefact tools when `agent_exhibits_enabled` is off, and the tools that commit a note when
+    `note_repo_dir` holds no clone to commit into (`kg.git_writer.has_writer_checkout`): offered,
+    they could only fail. Applied where the registry is read, not
     only where it is filled, because the registry only grows: a launcher registered under an earlier
     configuration (in tests) stays registered.
     """
@@ -821,6 +845,8 @@ def withheld_tool_names() -> set[str]:
     )
     if not settings.agent_exhibits_enabled:
         withheld |= EXHIBIT_TOOLS
+    if not has_writer_checkout():
+        withheld |= GIT_NOTE_WRITE_TOOLS
     return withheld
 
 

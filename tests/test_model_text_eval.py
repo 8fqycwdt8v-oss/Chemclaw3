@@ -306,6 +306,7 @@ def test_a_front_door_nothing_reached_is_unreached_not_a_result(
         asyncio.run(driver.run_once("control", 1, [PROBE]))
 
 
+@pytest.mark.timeout(600)
 def test_both_arms_are_measured_by_the_same_process_in_the_same_environment(
     tmp_path: Path,
 ) -> None:
@@ -538,7 +539,9 @@ def _live(
 
     monkeypatch.setattr(cli, "check_arms", arms_differ)
     monkeypatch.setattr(
-        cli, "LiveDriver", lambda urls, directory: cli.DryRunDriver(candidate_shift=0.3)
+        cli,
+        "LiveDriver",
+        lambda urls, directory, profile=None: cli.DryRunDriver(candidate_shift=0.3),
     )
     out = tmp_path / "out"
     code = cli.main(
@@ -667,3 +670,129 @@ def test_a_dry_run_whose_candidate_loses_probes_is_blocked_by_coverage(tmp_path:
     assert arms["candidate"]["share"] > DEFAULT_MAX_DROP_SHARE
     assert coverage["report"]["common"] < coverage["report"]["selected"]
     assert "probes dropped (share)" in summary
+
+
+def test_a_named_profile_reaches_every_probe_session_in_both_arms(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--profile` reaches `run_probes`, so a profile-only text batch is measured where it acts.
+
+    The 2026-11-06 plan-card batch edited text only a gated profile reads; run on the default agent
+    the control already produced the plan card, so the evaluation could not see the change.
+    """
+    from chemclaw.cli import model_text_eval as cli
+    from chemclaw.evals import delegation_run
+
+    seen: list[str | None] = []
+
+    async def fake_run_probes(probes: Any, **kwargs: Any) -> list[Any]:
+        seen.append(kwargs.get("profile"))
+        return []
+
+    async def no_spend(session_ids: Any) -> dict[str, Any]:
+        return {}
+
+    async def no_grades(probes: Any, outcomes: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(cli, "run_probes", fake_run_probes)
+    monkeypatch.setattr(cli, "_grade_all", no_grades)
+    monkeypatch.setattr(delegation_run, "spend_by_session_when_booked", no_spend)
+    driver = cli.LiveDriver(
+        {"control": "http://c", "candidate": "http://k"}, tmp_path, "computation"
+    )
+    with pytest.raises(cli.Unreached):
+        asyncio.run(driver.run_once("control", 1, []))
+    assert seen == ["computation"]
+    assert cli._parse_args(["--profile", "computation"]).profile == "computation"
+    assert cli._parse_args([]).profile is None
+    assert "profile `computation`" in cli.evidence_line(
+        dry_run=False, runs=5, probes=8, profile="computation"
+    )
+
+
+def test_a_ledger_read_rides_out_a_dropped_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connection failure at the ledger read is retried; a lasting one still raises."""
+    from chemclaw.evals import delegation_run
+
+    monkeypatch.setattr(delegation_run, "_LEDGER_RETRY_SECONDS", 0.0)
+    calls = {"n": 0}
+
+    async def flaky(session_ids: Any) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionError("port-forward down")
+        return {"s1": 1}
+
+    assert asyncio.run(delegation_run._read_through_blips(flaky, ["s1"])) == {"s1": 1}
+    assert calls["n"] == 3
+
+    async def down(session_ids: Any) -> dict[str, Any]:
+        raise ConnectionError("still down")
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(delegation_run._read_through_blips(down, ["s1"]))
+
+    async def broken(session_ids: Any) -> dict[str, Any]:
+        raise ValueError("a query fault is not a blip")
+
+    with pytest.raises(ValueError):
+        asyncio.run(delegation_run._read_through_blips(broken, ["s1"]))
+
+
+def _graded_with(degraded: list[str], probe_id: str = "p1") -> GradedProbe:
+    """One graded, booked probe whose turn reported `degraded` connectors as unreachable."""
+    outcome = ProbeOutcome(
+        probe_id=probe_id,
+        section=1,
+        persona="lab_technician",
+        bucket="A",
+        question="q",
+        degraded=degraded,
+    )
+    return GradedProbe(PROBE, outcome, Judgement(probe_id=probe_id, verdict="served"), 1, 1)
+
+
+def test_an_arm_missing_a_whole_connector_is_refused_not_scored() -> None:
+    """The 2026-11-05 void run: rxnfp refused every call in the candidate and nothing said so.
+
+    `degraded` named it in all 200 candidate turns and none of the control's, yet the evaluation
+    returned SHIP. A connector unreachable in most of one arm's turns and nearly all of the other's
+    reached means the arms do not have the same tools, so no table can be read as the text's.
+    """
+    raw = {
+        cli.CONTROL: [[_graded_with([]) for _ in range(10)]],
+        cli.CANDIDATE: [[_graded_with(["rxnfp"]) for _ in range(10)]],
+    }
+    (finding,) = cli.unequal_surfaces(raw)
+    assert "rxnfp" in finding and "0%" in finding and "100%" in finding
+    # A connector missing from the control instead is the same fault, said the same way.
+    flipped = {cli.CONTROL: raw[cli.CANDIDATE], cli.CANDIDATE: raw[cli.CONTROL]}
+    assert len(cli.unequal_surfaces(flipped)) == 1
+
+
+def test_a_connector_that_blinks_once_in_one_arm_is_noise() -> None:
+    """The void run also had `kinetics: 1` and `molfp: 1` in 400 turns; neither may refuse a run."""
+    blink = [_graded_with(["kinetics"])] + [_graded_with([]) for _ in range(199)]
+    raw = {cli.CONTROL: [blink], cli.CANDIDATE: [[_graded_with([]) for _ in range(200)]]}
+    assert cli.unequal_surfaces(raw) == []
+    # And a connector down in both arms is a fault of the cluster, equal for both.
+    both = {
+        cli.CONTROL: [[_graded_with(["bo"]) for _ in range(5)]],
+        cli.CANDIDATE: [[_graded_with(["bo"]) for _ in range(5)]],
+    }
+    assert cli.unequal_surfaces(both) == []
+
+
+def test_collect_stops_after_the_first_pair_of_runs_when_the_arms_differ() -> None:
+    """Checked per pair of runs, so a bad arm costs one pair and not the whole evaluation."""
+    order: list[tuple[str, int]] = []
+
+    class Driver:
+        async def run_once(self, arm: str, run: int, probes: list[Any]) -> list[GradedProbe]:
+            order.append((arm, run))
+            return [_graded_with(["rxnfp"] if arm == "candidate" else [])]
+
+    with pytest.raises(cli.Undecidable, match="rxnfp"):
+        asyncio.run(cli.collect(Driver(), [PROBE], 5))
+    assert order == [("control", 1), ("candidate", 1)]

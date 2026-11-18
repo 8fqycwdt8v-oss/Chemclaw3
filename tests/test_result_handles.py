@@ -36,6 +36,7 @@ from chemclaw.core.result_handle import (
     handle_of,
     without_handle_line,
     without_handles,
+    without_leaked_handles,
 )
 from chemclaw.exhibits.models import EXHIBIT_TOOLS
 from chemclaw.kg.note import mentioned_ids
@@ -325,3 +326,115 @@ def test_a_turn_through_the_front_door_stamps_the_thread_and_stores_once(
     assert trace_writes == [], "the stream wrote a second copy"
     [stored] = [m for m in history if getattr(m, "tool_call_id", None)]
     assert message_text(cast(ToolMessage, stored)).endswith(handle_line(ref))
+
+
+#: Each form a live model quoted a handle in (2026-10-30 run, `qa-live/transcripts*`), the answer
+#: text around it, and what a chemist should read instead.
+_LEAKS = [
+    (
+        "gives 185.255 mbar (`props:vapour_pressure`, ⟨r:6d7310f365a8⟩).",
+        "gives 185.255 mbar (`props:vapour_pressure`).",
+    ),
+    (
+        "The result is stored at ⟨r:3d32823391e0⟩ and rests on",
+        "The result is stored at and rests on",
+    ),
+    (
+        "not from a reagent table ([result](⟨r:83319aa09f5d⟩)).",
+        "not from a reagent table (result).",
+    ),
+    (
+        "no entry ([result](⟨r:2a64a5e57c77⟩), [result](⟨r:a79b9baa622a⟩)). That limit",
+        "no entry (result, result). That limit",
+    ),
+    ("unusual. ⟨r:c148028e9ce4⟩\n\n**What", "unusual.\n\n**What"),
+    ("in the record. ⟨r:f6130ad9984c⟩ ⟨r:edc4e5bc1cab⟩\n\nNext", "in the record.\n\nNext"),
+    ("See (<r:16d6e657f3d1>) for that", "See for that"),
+    ("bare r:16d6e657f3d1, and `r:16d6e657f3d1`.", "bare, and."),
+]
+
+
+@pytest.mark.parametrize(("leaked", "clean"), _LEAKS)
+def test_a_handle_the_model_quoted_is_removed_with_its_punctuation(leaked: str, clean: str) -> None:
+    """Every quoting form seen live goes, leaving no empty bracket or stray comma."""
+    assert without_leaked_handles(leaked) == clean
+
+
+def test_text_that_only_resembles_a_handle_is_left_alone() -> None:
+    """A word ending in `r:`, a short hex run and a comparison are text, not handles."""
+    text = "vr:123456789012, r:1234, Ar:deadbeefcafe, a < b > c, yield 76.5 %."
+    assert without_leaked_handles(text) == text
+
+
+def test_a_handle_split_across_streamed_chunks_is_still_removed_from_the_answer() -> None:
+    """The answer is joined before it is scrubbed, so a handle cut in two by the stream goes."""
+    from chemclaw.api.runner import _TurnLedger
+    from chemclaw.spend.ledger import TurnUsage
+
+    ledger = _TurnLedger(correlation_id="c-handle", usage=TurnUsage())
+    ledger.answer_parts += ["Stored at ⟨r:6d73", "10f365a8⟩ and checked.", " Done."]
+
+    assert ledger.answer_text == "Stored at and checked. Done."
+
+
+def test_a_turn_through_the_front_door_answers_without_the_handles_the_model_quoted() -> None:
+    """From `run_turn` in: the answer event and the transcript both read clean."""
+    from langchain_core.tools import tool as make_tool
+
+    from chemclaw.agent.audit import NullAuditSink
+    from chemclaw.agent.langgraph_agent import build_langgraph_agent
+    from chemclaw.agent.session import TurnSession
+    from chemclaw.api import runner
+    from tests.fakes_langgraph import ScriptedChatModel
+
+    @make_tool
+    def lookup_solvents(query: str) -> str:
+        """Return a small JSON table of solvents."""
+        return _PAYLOAD
+
+    saved: list[Any] = []
+
+    class _History:
+        async def save_messages(self, _session_id: str, messages: Any, **_kw: Any) -> None:
+            saved.extend(messages)
+
+    def _graph(**build_kwargs: Any) -> Any:
+        build_kwargs["connectors"] = [*(build_kwargs.get("connectors") or []), lookup_solvents]
+        build_kwargs["audit_sink"] = NullAuditSink()
+        script: list[Any] = [
+            {"name": "lookup_solvents", "args": {"query": "x"}},
+            "THF gave 76.5 % ([result](⟨r:83319aa09f5d⟩)). Stored at <r:16d6e657f3d1>.",
+        ]
+        return build_langgraph_agent(ScriptedChatModel(script), **build_kwargs)
+
+    async def _collect() -> list[Any]:
+        session = TurnSession(session_id="s-leaked-handle-turn")
+        return [
+            event
+            async for event in runner.run_turn(
+                session, "look", connectors=[], graph_factory=_graph, history=_History()
+            )
+        ]
+
+    [answer] = [e for e in asyncio.run(_collect()) if e.type == "answer"]
+
+    assert answer.text == "THF gave 76.5 % (result). Stored at."
+    assert [m.content for m in saved if isinstance(m, AIMessage) and not m.tool_calls] == [
+        "THF gave 76.5 % (result). Stored at."
+    ]
+
+
+def test_the_graph_answer_the_cli_and_templates_read_is_scrubbed_too() -> None:
+    """`agent.state.answer_text`, shared by `cli/chat.py` and the template activities, is clean."""
+    from langchain_core.messages import HumanMessage
+
+    from chemclaw.agent.state import answer_text
+
+    result = {
+        "messages": [
+            HumanMessage(content="q"),
+            AIMessage(content="THF gave 76.5 % ⟨r:83319aa09f5d⟩."),
+        ]
+    }
+
+    assert answer_text(result) == "THF gave 76.5 %."

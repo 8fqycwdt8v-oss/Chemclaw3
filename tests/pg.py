@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from chemclaw.core.config import settings
 from chemclaw.core.db import connect
@@ -151,6 +152,47 @@ async def migrated_db_or_skip() -> None:
     if applied_to not in _MIGRATED:
         await migrate()
         _MIGRATED.add(applied_to)
+
+
+#: Where a conversation, its launches, its projects and its placement land. Emptied between tests by
+#: `forget_conversation_rows`; a table that references one of them is truncated with it (CASCADE).
+CONVERSATION_TABLES = (
+    "session_owners",
+    "session_messages",
+    "session_events",
+    "session_turns",
+    "session_turn_queue",
+    "session_members",
+    "session_placement",
+    "projects",
+    "job_launches",
+    "job_records",
+    "pending_requests",
+)
+
+
+def forget_conversation_rows() -> None:
+    """Empty the conversation tables in the isolation schema, so a test leaves no rows behind.
+
+    The schema is shared by every test of the process, and a store that lists by owner (the plan
+    inbox, the sessions page) counts a left-over row as its own. A no-op until something has
+    migrated the schema, so a test that never reached the database pays no connection. Synchronous
+    on purpose: it runs from fixture teardown, outside any test's event loop.
+    """
+    if (migration_dsn(), settings.sql_migrations_dir) not in _MIGRATED:
+        return
+    try:
+        with psycopg.connect(settings.postgres_dsn, autocommit=True) as conn:
+            present = conn.execute(
+                "SELECT tablename FROM pg_tables "
+                "WHERE schemaname = current_schema() AND tablename = ANY(%s)",
+                (list(CONVERSATION_TABLES),),
+            ).fetchall()
+            if present:
+                names = sql.SQL(", ").join(sql.Identifier(row[0]) for row in present)
+                conn.execute(sql.SQL("TRUNCATE {} CASCADE").format(names))
+    except psycopg.OperationalError:  # pragma: no cover - the database went away mid-run
+        return
 
 
 async def create_checkpoint_tables() -> None:

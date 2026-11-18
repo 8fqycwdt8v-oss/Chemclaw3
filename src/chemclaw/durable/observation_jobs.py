@@ -14,6 +14,7 @@ from temporalio import activity, workflow
 
 with workflow.unsafe.imports_passed_through():
     from chemclaw.core.config import settings
+    from chemclaw.durable.launch_close import close_launches_on_end
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
     from chemclaw.ingest.eln.compound import compound_dependencies
     from chemclaw.kg.git_writer import default_writer
@@ -233,10 +234,13 @@ class ObservationPromotionWorkflow:
     async def run(self) -> list[str]:
         """Write a note for each promotable observation; return the recorded note references."""
         return list(
-            await workflow.execute_activity(
-                promote_observations_activity,
-                start_to_close_timeout=timedelta(seconds=settings.memory_job_timeout_seconds),
-                schedule_to_start_timeout=queue_wait_timeout(),
-                retry_policy=retry_for(promote_observations_activity),
+            await close_launches_on_end(
+                workflow.execute_activity(
+                    promote_observations_activity,
+                    start_to_close_timeout=timedelta(seconds=settings.memory_job_timeout_seconds),
+                    schedule_to_start_timeout=queue_wait_timeout(),
+                    retry_policy=retry_for(promote_observations_activity),
+                ),
+                on_success=True,
             )
         )

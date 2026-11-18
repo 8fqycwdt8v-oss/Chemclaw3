@@ -9,7 +9,7 @@ services:
   postgres:
     # pgvector image so the fingerprint store (Phase 3) and QM cache (step 1.10)
     # share one database. `bit(2048)` + HNSW needs pgvector >= 0.7.
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg16
     # The release's own sizing, not the stock 100 (`deploy/README.md` § Postgres: "a stock
     # `max_connections=100` refuses this release at full scale"). The live lane's connectors,
     # workers and front door, a second front door for an evaluation, and Temporal's pools hold ~90
@@ -20,7 +20,7 @@ services:
       POSTGRES_PASSWORD: chemclaw
       POSTGRES_DB: chemclaw
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -33,7 +33,7 @@ services:
     # Official all-in-one dev server: frontend + history + matching + web UI in
     # one container with an in-memory store. Perfect for local durability tests,
     # never for production.
-    image: temporalio/auto-setup:1.25.2
+    image: temporalio/auto-setup:1.29.7
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,18 +44,18 @@ services:
       POSTGRES_PWD: chemclaw
       POSTGRES_SEEDS: postgres
     ports:
-      - "7233:7233"  # frontend gRPC — matches CHEMCLAW_TEMPORAL_ADDRESS
+      - "127.0.0.1:7233:7233"  # frontend gRPC — matches CHEMCLAW_TEMPORAL_ADDRESS
 
   temporal-ui:
     # Web UI to watch workflows/event history — the primary way we verify
     # durability spikes (worker restart mid-job) by eye at each CHECKMATE.
-    image: temporalio/ui:2.31.2
+    image: temporalio/ui:2.58.1
     depends_on:
       - temporal
     environment:
       TEMPORAL_ADDRESS: temporal:7233
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
 
 volumes:
   postgres-data:

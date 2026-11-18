@@ -78,6 +78,9 @@ connectors:
     enabled: true
     interactive: {replicas: 1, maxReplicas: 1, maxConcurrentActivities: 1}
   unitops: {enabled: true}
+  # The fleet deploys the chembl server (up.sh FLEET), so bind it: a server nothing can reach is a
+  # tool surface the chat silently lacks (the bundle is off in the chart; its token is already minted).
+  chembl: {enabled: true}
   suitability: {enabled: true}
   # The fleet's Python sandbox: its manifest ships in the image with `chemclaw-contracts`, so this
   # entry only turns it on (the egress port and the bearer slot are the chart's defaults).
@@ -166,6 +169,14 @@ config:
   # The live lane's setting: a turn that launches a durable job runs it, rather than parking a plan
   # for an approver the smoke does not have.
   CHEMCLAW_HARNESS_AUTONOMY: "execute"
+  # Spend caps sized for a live model rather than the mock. The chart's defaults (20M tokens per
+  # user per 24 h, 2M per session) are exhausted by about two dozen live turns, because a turn with
+  # a full tool surface re-reads a context of roughly 100k tokens on every model call and the
+  # meter counts those re-reads (measured 2026-10-30: 27 turns booked 23.96M tokens), after which
+  # every turn is refused with 429 "user token budget exhausted". A session cap below the 3M
+  # per-turn cap would also refuse the next turn of any single long conversation.
+  CHEMCLAW_BUDGET_MAX_TOKENS_PER_USER: "2000000000"
+  CHEMCLAW_BUDGET_MAX_TOKENS_PER_SESSION: "100000000"
   # 4 · Identity, devauth mode: sign-in off, and each of the two opt-outs the README names as
   # "local dev only" stated rather than implied. Bound to 127.0.0.1 on the host by kind-config.yaml.
   CHEMCLAW_ENTRA_REQUIRED: "false"

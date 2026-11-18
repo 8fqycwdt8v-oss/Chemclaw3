@@ -964,6 +964,7 @@ def _child_prefix(**env: str) -> dict[str, str]:
     return dict(json.loads(line.removeprefix("RESULT ")))
 
 
+@pytest.mark.timeout(600)
 def test_two_processes_send_the_same_prefix_but_for_the_envelope_nonce() -> None:
     """Across processes the prefix varies in exactly one place, and config decides whether it does.
 

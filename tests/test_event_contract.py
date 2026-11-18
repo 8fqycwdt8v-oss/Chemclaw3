@@ -119,10 +119,11 @@ def test_both_streaming_routes_point_at_the_union_they_stream() -> None:
         if "text/event-stream" in (operation.get("responses", {}).get("200", {}).get("content", {}))
     }
     assert sorted(streams) == [
+        "get /events",
         "get /sessions/{session_id}/events",
         "get /sessions/{session_id}/turn/stream",
         "post /sessions/{session_id}/messages",
-    ], f"expected the three SSE routes to declare an event-stream response; found {sorted(streams)}"
+    ], f"expected the four SSE routes to declare an event-stream response; found {sorted(streams)}"
     for name, operation in streams.items():
         schema = operation["responses"]["200"]["content"]["text/event-stream"]["schema"]
         assert schema.get("$ref") == TURN_EVENT_REF, (

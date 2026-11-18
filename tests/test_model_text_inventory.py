@@ -273,3 +273,26 @@ def test_the_inventory_does_not_depend_on_what_an_earlier_build_registered(
         _REGISTRY.pop("zz_stub_launcher", None)
     assert after == current
     assert not any("zz_stub_launcher" in row["id"] for row in after["entries"])
+
+
+def test_the_prefix_counts_the_todo_middlewares_system_prompt_with_the_gate_paragraph(
+    current: dict[str, Any],
+) -> None:
+    """The plan-card paragraph rides on every gated request, so the prefix must count it.
+
+    It sat outside the count until 2026-11-07: the ship rule's prefix check could not see a change
+    to it (about 93 tokens, inside the tolerance, but invisible all the same). The part is the real
+    middleware's prompt, so the plan-gate paragraph is in it exactly when the gate applies.
+    """
+    from chemclaw.agent.plan_gate import gate_applies
+    from chemclaw.agent.plan_scope import GATE_GUIDANCE, ScopedTodoListMiddleware
+    from chemclaw.agent.profiles import get_profile
+
+    prefix = current["prefix"]
+    parts = ("tool_schemas", "instructions", "skill_descriptions", "middleware_prompts")
+    assert prefix["total"] == sum(prefix[name] for name in parts)
+    assert prefix["middleware_prompts"] > 0
+    gated = gate_applies(get_profile(None))
+    prompt = ScopedTodoListMiddleware(gated=gated).system_prompt
+    assert (GATE_GUIDANCE in prompt) is gated
+    assert prefix["middleware_prompts"] == tokens(prompt)

@@ -21,6 +21,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from chemclaw.agent.authz import authorize_trigger, require_actor
+from chemclaw.agent.job_launches import register_launch
 from chemclaw.agent.tool_framing import defanged_payload
 from chemclaw.connectors.manifest import JobParamType, JobSpec
 from chemclaw.connectors.queues import bundle_queue
@@ -410,6 +411,7 @@ def build_job_tool(connector: str, job: JobSpec) -> CapabilityTool:
             # can clear it and the second requester is not left polling by hand.
             if await _still_running(rejoined):
                 record_job_started(workflow_id, job.name)
+                await register_launch(rejoined, job.name)
             return workflow_id
         except Exception as exc:
             # Any other start failure (no worker registered, an RPC timeout, a serialization error)
@@ -433,6 +435,7 @@ def build_job_tool(connector: str, job: JobSpec) -> CapabilityTool:
         # Announced on a genuine start so the turn's event stream shows the launch while it is still
         # streaming.
         record_job_started(handle.id, job.name)
+        await register_launch(handle, job.name)
         return handle.id
 
     launch.__name__ = job.name

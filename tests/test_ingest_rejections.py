@@ -981,3 +981,80 @@ async def test_a_refusal_the_record_has_since_outlived_is_not_served() -> None:
     await _clear(source)
     await _forget_records(source)
     await _forget_records("test-superseded-other")
+
+
+async def test_an_old_entry_that_is_already_stored_is_not_refiled_as_a_late_arrival(
+    tmp_path: Path,
+) -> None:
+    """An entry already ingested is not reported late, and its stale ledger row is withdrawn.
+
+    A backfill stamps every file recent and leaves its payload old, so against a scheduled run's
+    floor each of them looked like a file that "arrived after the sync cursor", and the ledger
+    refilled with refusals about records that are stored (about 1,000 per hourly run in the
+    2026-10-30 live run). Only a file with nothing stored under its id is late.
+    """
+    await migrated_db_or_skip()
+    source = "eln-site-stored"
+    await _clear(source)
+    await _forget_records(source)
+    recent = datetime(2026, 6, 1, tzinfo=UTC).timestamp()
+    for name in ("stored-1", "stored-2", "missing"):
+        path = tmp_path / f"{name}.json"
+        path.write_text(
+            json.dumps({"id": name, "timestamp": "2026-01-01T00:00:00Z"}), encoding="utf-8"
+        )
+        os.utime(path, (recent, recent))
+    await _store_record(source, "stored-1")
+    await _store_record(source, "stored-2")
+    # What an earlier run filed before it had stored them.
+    await record_refusals(source, {"stored-1": "arrived after the sync cursor", "other": "kept"})
+
+    adapter = JsonExportAdapter(str(tmp_path), name=source)
+    assert await adapter.fetch_new_entries(datetime(2026, 3, 1, tzinfo=UTC)) == []
+    assert await adapter.fetch_new_entries(datetime(2026, 3, 1, tzinfo=UTC)) == []
+
+    assert sorted(row[0] for row in await _rows(source)) == ["missing", "other"], (
+        "stored entries must not be refused as late (and an earlier refusal of one is withdrawn); "
+        "a file with nothing stored under its id still is"
+    )
+    await _clear(source)
+    await _forget_records(source)
+
+
+async def test_a_scheduled_sync_refuses_only_the_invalid_entry_not_the_stored_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a sync the ledger holds only the genuinely invalid entry, run after run.
+
+    The live-run shape: a corpus backfilled earlier (old payload stamps, recent file times, records
+    stored), a cursor ahead of it, and the one 119.43% well that can never be stored. Two scheduled
+    runs, each reaching behind the cursor by the overlap window as the hourly one does.
+    """
+    await migrated_db_or_skip()
+    source = "ord-live-shape"
+    await _clear(source)
+    await _forget_records(source)
+    drop = _ord_source(monkeypatch, tmp_path, source)
+    monkeypatch.setattr(eln_sync, "_record_store", PostgresReactionRecordStore)
+    corpus = [f"corpus-{index}" for index in range(5)]
+    cursor = datetime(2026, 6, 1, tzinfo=UTC)
+    for name in corpus:
+        _write_at(drop, name, datetime(2026, 1, 1, tzinfo=UTC), 42.0)
+    # In the fetch window, so the sync itself refuses it: the one entry that is really invalid.
+    _write_at(drop, _WELL_ID, cursor + timedelta(days=1), 119.43)
+    copied_at = time.time()
+    for path in drop.glob("*.json"):
+        os.utime(path, (copied_at, copied_at))
+    # The backfill: an explicit early `since` ingests the corpus; the well is refused.
+    backfill = await _drain(source, _EPOCH)
+    assert set(backfill.ingested) == set(corpus)
+    await _clear(source)  # the manual cleanup the live run did after its backfill
+
+    for _ in range(2):
+        await ActivityEnvironment().run(eln_sync.sync_eln_entries, source, cursor, True)
+        assert [row[0] for row in await _rows(source)] == [_WELL_ID], (
+            "the stored corpus was filed as late arrivals again; only the invalid entry may be "
+            "refused"
+        )
+    await _clear(source)
+    await _forget_records(source)

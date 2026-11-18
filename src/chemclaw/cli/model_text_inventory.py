@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import sys
+import tempfile
 import tomllib
 import types
 import typing
@@ -59,6 +60,8 @@ from chemclaw.agent.chemclaw_agent import (
 )
 from chemclaw.agent.framing import ENVELOPE_TAG
 from chemclaw.agent.langgraph_agent import build_langgraph_agent
+from chemclaw.agent.plan_gate import gate_applies, harness_enabled_for
+from chemclaw.agent.plan_scope import ScopedTodoListMiddleware
 from chemclaw.agent.profile_discovery import load_profiles
 from chemclaw.agent.profiles import get_profile
 from chemclaw.agent.text_overlay import DIGEST_CHARS, active, block_text
@@ -364,17 +367,22 @@ def _marked_prose() -> dict[str, str]:
 
 @contextmanager
 def _as_a_deployment_runs() -> Iterator[None]:
-    """Build under `session_store="postgres"`, which every real deployment sets.
+    """Build as a shipped deployment does: `session_store="postgres"` and a knowledge clone.
 
     The suite's default `"memory"` strips `propose_skill`, which the shipped chart binds and pays
-    for. A pure predicate: no database is opened.
+    for. The chart also provisions a clone of the knowledge repo at `note_repo_dir`; a checkout has
+    none, and without one the three note-writing tools are withheld
+    (`chemclaw_agent.withheld_tool_names`). Both are pure predicates: no database or remote is
+    opened, and the clone is an empty `.git` directory in a temporary directory.
     """
-    original = settings.session_store
-    settings.session_store = "postgres"
-    try:
-        yield
-    finally:
-        settings.session_store = original
+    original = (settings.session_store, settings.note_repo_dir)
+    with tempfile.TemporaryDirectory() as clone:
+        (Path(clone) / ".git").mkdir()
+        settings.session_store, settings.note_repo_dir = "postgres", clone
+        try:
+            yield
+        finally:
+            settings.session_store, settings.note_repo_dir = original
 
 
 @cache
@@ -800,12 +808,22 @@ def _prefix_section(entries: list[Entry], bound_names: set[str]) -> dict[str, in
     """The default profile's per-request prefix, in the parts the context floor charges.
 
     Tool schemas and the assembled instructions are counted as the floor counts them. Skill
-    descriptions are the maximal listing, before the capability narrowing. The deepagents
-    middleware's own prompt sections are not enumerable here and are in neither side of a comparison
-    except through `tool_schemas`.
+    descriptions are the maximal listing, before the capability narrowing. The todo middleware's
+    system prompt is built exactly as production builds it (`ScopedTodoListMiddleware`, with the
+    plan-gate paragraph where the gate applies under the recorded settings) and counted whole:
+    it rides on every model call, and the plan-card paragraph (2026-11-06) was invisible to the
+    ship rule's prefix check while it sat outside the count. The other deepagents middleware prompt
+    sections are still not enumerable here and are in neither side of a comparison except through
+    `tool_schemas`.
     """
+    profile = get_profile(None)
     schemas = sum(tokens(e.text) for e in entries if e.id.startswith("tool:"))
-    prompt = tokens(instructions_for(get_profile(None), bound_names))
+    prompt = tokens(instructions_for(profile, bound_names))
+    middleware = (
+        tokens(ScopedTodoListMiddleware(gated=gate_applies(profile)).system_prompt)
+        if harness_enabled_for(profile)
+        else 0
+    )
     skills = sum(
         tokens(e.text)
         for e in entries
@@ -815,12 +833,19 @@ def _prefix_section(entries: list[Entry], bound_names: set[str]) -> dict[str, in
         "tool_schemas": schemas,
         "instructions": prompt,
         "skill_descriptions": skills,
-        "total": schemas + prompt + skills,
+        "middleware_prompts": middleware,
+        "total": schemas + prompt + skills + middleware,
     }
 
 
 def build_inventory() -> dict[str, Any]:
     """The whole inventory, as the JSON-ready dict `render` writes. Deterministic for one tree."""
+    with _as_a_deployment_runs():
+        return _inventory()
+
+
+def _inventory() -> dict[str, Any]:
+    """`build_inventory`'s body, run as a shipped deployment (`_as_a_deployment_runs`)."""
     load_profiles()
     bound, origin, listed = _bound_surface()
     functions = {fn.__name__: fn for fn in _capability_tools(get_profile(None))}

@@ -36,6 +36,7 @@ from tests.pg import (
     database_dsn,
     drop_test_schema,
     ensure_database,
+    forget_conversation_rows,
     schema_dsn,
     worker_database,
 )
@@ -162,6 +163,17 @@ def isolated_postgres_schema() -> Iterator[None]:
         asyncio.run(drop_test_schema(base_dsn))
 
 
+@pytest.fixture
+def leaves_no_conversations() -> Iterator[None]:
+    """Empty the conversation tables after the test, pass or fail.
+
+    For a file whose tests write sessions, launches or projects into the process's shared schema
+    under names other files also use (`alice`): `pytestmark = pytest.mark.usefixtures(...)`.
+    """
+    yield
+    forget_conversation_rows()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_derived_tool_sets() -> Iterator[None]:
     """Clear the two `@cache`d authorization sets derived from the discovery registries, per test.
@@ -227,6 +239,20 @@ def loopback_dev_posture(monkeypatch: pytest.MonkeyPatch) -> None:
     # A freeze is process-wide and permanent: a lifespan run in one test would move every later
     # test's survivors out of the collector's reach. `tests/test_heap.py` puts the real one back.
     monkeypatch.setattr(heap, "freeze_startup_heap", lambda component: None)
+
+
+@pytest.fixture(autouse=True)
+def a_knowledge_writer_clone_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run tests as a deployment that has a clone to commit notes into.
+
+    Without one the agent withholds `record_knowledge_note`, `record_failure` and
+    `record_confirmed_answer` (`chemclaw_agent.withheld_tool_names`), and the test checkout, which
+    is its own `note_repo_dir`, has none. `tests/test_withheld_write_tools.py` puts the real
+    predicate back to test the withholding.
+    """
+    monkeypatch.setattr(
+        "chemclaw.agent.chemclaw_agent.has_writer_checkout", lambda repo_dir=None: True
+    )
 
 
 def timeout_scale() -> float:

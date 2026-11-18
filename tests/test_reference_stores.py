@@ -41,6 +41,9 @@ SELECTABLE = {
     # And a session's wait line (`D-2026-10-01-a-queued-message-waits-in-its-senders-request`):
     # two replicas share one order only where they share one session store.
     "InMemoryTurnQueue": "session_store",
+    # A person's filing of conversations belongs to a conversation, so it is durable exactly when
+    # the conversation is (`infra/sql/138_projects.sql`).
+    "InMemoryProjectStore": "session_store",
     "InMemoryVectorStore": "vector_store_provider",
 }
 

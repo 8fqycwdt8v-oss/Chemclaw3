@@ -33,8 +33,8 @@ services:
       # 6006 is the UI and the REST API the publisher writes through; 4317 is OTLP/gRPC, which is
       # what `CHEMCLAW_OTEL_ENDPOINT` already speaks, so pointing the app here needs no new
       # protocol and no collector in between.
-      - "6006:6006"
-      - "4317:4317"
+      - "127.0.0.1:6006:6006"
+      - "127.0.0.1:4317:4317"
     environment:
       # SQLite in a named volume. Phoenix supports Postgres and the spine already runs one, but
       # pointing it at that database would put a third-party schema beside the tables

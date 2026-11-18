@@ -25,7 +25,8 @@
     "tool_schemas": 64727,
     "instructions": 3986,
     "skill_descriptions": 3283,
-    "total": 71996
+    "middleware_prompts": 584,
+    "total": 72580
   },
   "totals": {
     "every-request": {
@@ -37,8 +38,8 @@
       "tokens": 3292
     },
     "on-demand": {
-      "entries": 114,
-      "tokens": 105390
+      "entries": 116,
+      "tokens": 105826
     }
   },
   "entries": [
@@ -2066,9 +2067,9 @@
       "kind": "mcp-output-schema",
       "owner": "src/chemclaw/connectors/rxnfp/server/tools.py:reagent_frequency",
       "residence": "on-demand",
-      "tokens": 1506,
-      "chars": 6006,
-      "sha256": "3256e1e19cb2041e"
+      "tokens": 1769,
+      "chars": 7057,
+      "sha256": "28e1945ed315fde1"
     },
     {
       "id": "mcp-output:rxnfp:similar_reactions",
@@ -2260,6 +2261,15 @@
       "sha256": "0af3e8d5c062f9ae"
     },
     {
+      "id": "prose:chemclaw.agent.plan_scope:GATE_GUIDANCE",
+      "kind": "prose-constant",
+      "owner": "src/chemclaw/agent/plan_scope.py:GATE_GUIDANCE",
+      "residence": "on-demand",
+      "tokens": 93,
+      "chars": 356,
+      "sha256": "0c97b392dcef5880"
+    },
+    {
       "id": "prose:chemclaw.agent.plan_scope:_SCOPE_GUIDANCE",
       "kind": "prose-constant",
       "owner": "src/chemclaw/agent/plan_scope.py:_SCOPE_GUIDANCE",
@@ -2270,6 +2280,15 @@
       "also_counted_in": [
         "tool:write_todos"
       ]
+    },
+    {
+      "id": "prose:chemclaw.agent.research_tools:_COVERAGE",
+      "kind": "prose-constant",
+      "owner": "src/chemclaw/agent/research_tools.py:_COVERAGE",
+      "residence": "on-demand",
+      "tokens": 71,
+      "chars": 266,
+      "sha256": "e3c4993d284f961c"
     },
     {
       "id": "prose:chemclaw.agent.subagents:HELPER_BRIEF",
@@ -3509,9 +3528,9 @@
       "kind": "skill-body",
       "owner": "skills/knowledge-graph-write/SKILL.md",
       "residence": "on-demand",
-      "tokens": 706,
-      "chars": 2805,
-      "sha256": "dd889eafc1da176f"
+      "tokens": 715,
+      "chars": 2841,
+      "sha256": "b92f186db547cfef"
     },
     {
       "id": "skill-body:molecular-association",

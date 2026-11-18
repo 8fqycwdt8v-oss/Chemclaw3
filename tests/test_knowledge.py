@@ -915,7 +915,12 @@ def test_every_container_that_runs_git_against_the_notes_remote_arms_the_same_as
     """
     deploy = _ASKPASS.parent
     containerfile = (deploy / "Containerfile").read_text(encoding="utf-8")
-    assert f"COPY deploy/git-askpass.sh {_ASKPASS_IN_IMAGE}" in containerfile
+    # Flags such as `--chmod` may stand between `COPY` and the source; the source and the
+    # destination are what the scripts below depend on.
+    copied = rf"^COPY (?:--\S+ )*deploy/git-askpass\.sh {re.escape(_ASKPASS_IN_IMAGE)}$"
+    assert re.search(copied, containerfile, re.MULTILINE), (
+        f"deploy/Containerfile does not install deploy/git-askpass.sh at {_ASKPASS_IN_IMAGE}"
+    )
     for script in ("entrypoint.sh", "knowledge-sync.sh"):
         text = (deploy / script).read_text(encoding="utf-8")
         armed = rf'export GIT_ASKPASS="\$\{{[A-Z_]+:-{re.escape(_ASKPASS_IN_IMAGE)}\}}"'

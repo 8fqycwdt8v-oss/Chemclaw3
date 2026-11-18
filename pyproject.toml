@@ -270,6 +270,10 @@ dev = [
     "anyio>=4.5",
     "pytest-cov>=5.0",
     "pytest-timeout>=2.3",
+    # CI reruns a failed test up to twice (`--reruns 2` in `.github/workflows/ci.yml`): about a third of the
+    # suite measures wall-clock time and the shared runner makes a different one fail on most runs
+    # (Brain request 2026-11-09-chemclaw3-flaky-main-ci-policy, option 1). A real defect fails all three.
+    "pytest-rerunfailures>=14.0",
     "pre-commit>=3.8",
     "types-pyyaml>=6.0.12.20260518",
     # Stubs rather than a `[[tool.mypy.overrides]]` entry, because the one thing this repository
@@ -358,6 +362,8 @@ packages = ["src/chemclaw"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+# Third-party Claude Code skills copied in unchanged (see each SOURCE.md); not our code.
+extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
 # Pragmatic-but-strict: correctness, bugs, imports, comprehensions, pyupgrade,

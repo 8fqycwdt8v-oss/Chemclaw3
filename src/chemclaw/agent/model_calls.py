@@ -107,6 +107,8 @@ def _record_failure(exc: BaseException, seconds: float) -> None:
     )
     if outcome == "auth":
         _log_credential_refusal(exc)
+    elif outcome == "quota":
+        _log_out_of_credit(exc)
 
 
 def _log_credential_refusal(exc: BaseException) -> None:
@@ -124,6 +126,29 @@ def _log_credential_refusal(exc: BaseException) -> None:
         "model.gateway_refused_credential",
         "the model gateway at %s refused this deployment's credential (HTTP %s); check "
         "CHEMCLAW_LLM_API_KEY",
+        host,
+        status,
+        level=logging.ERROR,
+        gateway_host=host,
+        status=status,
+    )
+
+
+def _log_out_of_credit(exc: BaseException) -> None:
+    """Name the gateway that answered HTTP 402, at ERROR: its account has no credit left.
+
+    The remedy is an operator's (top up the account behind `CHEMCLAW_LLM_API_KEY`, or raise its
+    limit), and every turn fails until then, so it is said in words rather than left as a status
+    on a WARNING. Host and status only, never the response body.
+    """
+    request = getattr(exc, "request", None)
+    host = getattr(getattr(request, "url", None), "host", None) or "an unknown host"
+    status = getattr(exc, "status_code", None)
+    log_event(
+        logger,
+        "model.gateway_out_of_credit",
+        "the model gateway at %s answered HTTP %s: the account behind CHEMCLAW_LLM_API_KEY is out "
+        "of credit, so no turn can run until it is topped up",
         host,
         status,
         level=logging.ERROR,

@@ -404,10 +404,16 @@ def write_tool_problems(
     if not step.write_tools:
         return []
     from chemclaw.agent.authz import side_effecting_tools
-    from chemclaw.agent.chemclaw_agent import advertised_tool_names
+    from chemclaw.agent.chemclaw_agent import advertised_tool_names, withheld_note_writers
 
     writes = side_effecting_tools()
-    advertised = advertised_tool_names(step.profile) if known_profile else frozenset(tools)
+    # A writer withheld for want of a clone is still one the profile offers: whether the deployment
+    # can run it is the first check's question (`tools` is the bound set at launch), not this one's.
+    advertised = (
+        advertised_tool_names(step.profile) | withheld_note_writers(step.profile)
+        if known_profile
+        else frozenset(tools)
+    )
     where = f"template {template.name!r} step {step.id!r}"
     problems: list[str] = []
     for name in step.write_tools:
