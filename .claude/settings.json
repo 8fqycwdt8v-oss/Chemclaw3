@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_destructive_git.py\""
+            "command": "S=.claude/hooks/block_destructive_git.py; for d in \"$CLAUDE_PROJECT_DIR\" \"$(git rev-parse --show-toplevel 2>/dev/null)\" \"$CLAUDE_PROJECT_DIR/Chemclaw3\"; do [ -n \"$d\" ] && [ -f \"$d/$S\" ] && exec python3 \"$d/$S\"; done; echo \"block_destructive_git.py not found (looked in CLAUDE_PROJECT_DIR, the git toplevel and CLAUDE_PROJECT_DIR/Chemclaw3)\" >&2; exit 2"
           }
         ]
       }
