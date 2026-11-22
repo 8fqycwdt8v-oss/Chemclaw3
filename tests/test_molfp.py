@@ -1465,18 +1465,27 @@ def test_a_query_whose_index_is_cached_is_not_blocked_by_an_unrelated_corpus_bui
     blocked.start()
     try:
         assert building.wait(30.0), "the second corpus never reached its build"
-        began = time.monotonic()
-        outcome = search._scan_for_matches(cached, pattern, time.monotonic() + 1.0)
-        waited = time.monotonic() - began
+        # Answered while the other build is still held, or not at all: no stopwatch, so a slow
+        # machine cannot fail it. A query that waited on the build would outlast the join.
+        answers: list[search.ScanOutcome] = []
+        asker = threading.Thread(
+            target=lambda: answers.append(
+                search._scan_for_matches(cached, pattern, time.monotonic() + 60.0)
+            )
+        )
+        asker.start()
+        asker.join(20.0)
+        answered_while_blocked = not asker.is_alive()
     finally:
         release.set()
         blocked.join(30.0)
+        asker.join(30.0)
 
-    assert len(outcome.hits) == 50
-    assert waited < 0.5, (
-        f"the cached corpus answered after {waited:.4f}s while an unrelated corpus was being "
-        "indexed; a build must be single-flighted per corpus, not per process"
+    assert answered_while_blocked, (
+        "the cached corpus did not answer while an unrelated corpus was being indexed; a build "
+        "must be single-flighted per corpus, not per process"
     )
+    assert len(answers[0].hits) == 50
 
 
 async def test_the_refusal_names_the_scan_that_ran_out_of_time_and_a_remedy_that_works(
