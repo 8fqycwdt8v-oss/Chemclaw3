@@ -7,7 +7,6 @@ real `turn_costs.outcome`.
 
 import asyncio
 import logging
-import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, suppress
 from typing import Any, cast
@@ -134,20 +133,22 @@ async def test_a_stop_just_short_of_the_deadline_is_not_a_timeout(
     """A Stop just short of the deadline is not a timeout.
 
     `_settle_outcome` runs after the rollback, so the deadline must be sampled when the cancellation
-    lands; otherwise a slow teardown books `timed_out` for a kill that never happened. The rollback
-    blocks until 50 ms past a deadline computed far out, so the reproduction is deterministic.
+    lands; otherwise a slow teardown books `timed_out` for a kill that never happened. The clock is
+    injected, not the machine's: the Stop lands one tick inside the deadline and the rollback moves
+    the clock past it, so the reproduction does not depend on how fast the graph builds.
     """
-    horizon = 2.0
+    deadline = 100.0
+    clock = [deadline - 1.0]
+
+    def _fake_deadline_passed(at: float | None) -> bool:
+        return at is not None and clock[0] >= at
 
     def _slow_rollback(*_args: Any, **_kwargs: Any) -> None:
-        overshoot = deadline_box[0] - asyncio.get_running_loop().time() + 0.05
-        time.sleep(max(overshoot, 0.0))
+        clock[0] = deadline + 0.05  # the teardown overshoots the deadline
 
+    monkeypatch.setattr(runner, "_deadline_passed", _fake_deadline_passed)
     monkeypatch.setattr(runner, "_roll_back_unfinished", _slow_rollback)
-    deadline_box: list[float] = []
 
-    deadline = asyncio.get_running_loop().time() + horizon
-    deadline_box.append(deadline)
     turn = cast(
         "AsyncGenerator[Any, None]",
         run_turn(
@@ -159,10 +160,8 @@ async def test_a_stop_just_short_of_the_deadline_is_not_a_timeout(
         ),
     )
     await turn.asend(None)  # the first event: the turn is demonstrably running
-    # The Stop button, delivered exactly as the pump delivers it — inside the deadline.
-    assert asyncio.get_running_loop().time() < deadline, (
-        f"building the graph took longer than the {horizon}s horizon; raise it"
-    )
+    # The Stop button, delivered exactly as the pump delivers it: inside the deadline.
+    assert not _fake_deadline_passed(deadline)
     with suppress(asyncio.CancelledError):
         await turn.athrow(asyncio.CancelledError())
     await asyncio.sleep(0)
