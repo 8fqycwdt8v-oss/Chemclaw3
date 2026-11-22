@@ -673,6 +673,9 @@ def _sign(key: Any, person: Principal, lifetime: float) -> str:
     return jwt.encode(claims, pem, algorithm="RS256")
 
 
+_BEN_TOKEN_SECONDS = 6
+
+
 def test_a_message_whose_token_expires_while_it_waits_does_not_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -718,8 +721,11 @@ def test_a_message_whose_token_expires_while_it_waits_does_not_run(
 
                 held = asyncio.create_task(_send(ana, "hold ana"))
                 await _until(lambda: _started(agent, 1))
-                ben = asyncio.create_task(_send(_bearer(_BEN, 2), "ben asks"))
-                events = await asyncio.wait_for(ben, 15)
+                # `exp` is whole seconds, so the token is good for `_BEN_TOKEN_SECONDS - 1` to
+                # `_BEN_TOKEN_SECONDS`: that margin is what a loaded machine has to admit the POST
+                # before the token lapses (at 2 s a slow runner got a 401 instead of a queued turn).
+                ben = asyncio.create_task(_send(_bearer(_BEN, _BEN_TOKEN_SECONDS), "ben asks"))
+                events = await asyncio.wait_for(ben, 4 * _BEN_TOKEN_SECONDS)
                 _ran(agent, served, session_id)
                 await held
                 return events

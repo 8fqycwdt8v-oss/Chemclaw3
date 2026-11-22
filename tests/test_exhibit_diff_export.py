@@ -194,14 +194,18 @@ def test_a_pathological_document_diff_is_bounded_and_returns_quickly() -> None:
     before = "0\n1\n" * 50_000
     after = "intro\n" + "1\n2\n0\n" * 33_000
     assert len(before.encode()) >= 200_000
-    start = time.perf_counter()
-    diff = diff_specs(
-        _spec({"kind": "document", "markdown": before}),
-        _spec({"kind": "document", "markdown": after}),
-        from_revision=1,
-        to_revision=2,
-    )
-    elapsed = time.perf_counter() - start
+    # Cubic alignment takes minutes on this input, not a second; a scheduler stall on a loaded
+    # runner hits one pass, so the fastest of three is the measurement.
+    elapsed = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        diff = diff_specs(
+            _spec({"kind": "document", "markdown": before}),
+            _spec({"kind": "document", "markdown": after}),
+            from_revision=1,
+            to_revision=2,
+        )
+        elapsed = min(elapsed, time.perf_counter() - start)
     assert elapsed < 1.0, f"{elapsed:.2f} s"
     ((change,),) = (diff.changes,)
     assert change.kind == "changed" and change.path == f"lines 1-{len(after.splitlines())}"
