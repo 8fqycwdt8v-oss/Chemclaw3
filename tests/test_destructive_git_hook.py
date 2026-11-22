@@ -7,6 +7,7 @@ tokenising, heredoc handling and exit codes are exercised as the harness uses th
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -143,3 +144,46 @@ def test_other_tools_and_malformed_payloads_are_ignored(work: Path) -> None:
 def test_an_unbalanced_quote_is_still_scanned(work: Path) -> None:
     """A command the shell would reject is read leniently rather than waved through."""
     assert _run("git checkout . && echo 'unterminated", work).returncode == 2
+
+
+SETTINGS = Path(__file__).resolve().parents[1] / ".claude" / "settings.json"
+
+
+def _wired(env_project_dir: Path | None, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run the command `.claude/settings.json` wires on `git reset --hard`, as the harness does."""
+    command = json.loads(SETTINGS.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "")}
+    if env_project_dir is not None:
+        env["CLAUDE_PROJECT_DIR"] = str(env_project_dir)
+    payload = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(cwd)}
+    return subprocess.run(
+        ["/bin/sh", "-c", command],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env=env,
+    )
+
+
+def _repo_copy(parent: Path) -> Path:
+    repo = parent / "Chemclaw3"
+    (repo / ".claude" / "hooks").mkdir(parents=True)
+    (repo / ".claude" / "hooks" / HOOK.name).write_text(HOOK.read_text())
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+def test_wired_command_finds_the_hook_when_project_dir_is_the_parent_folder(tmp_path: Path) -> None:
+    """A resumed session can carry the parent folder as CLAUDE_PROJECT_DIR; the hook still runs."""
+    repo = _repo_copy(tmp_path)
+    parent = _wired(tmp_path, tmp_path)  # the parent/Chemclaw3 fallback runs the real hook
+    assert parent.returncode == 2 and "not found" not in parent.stderr
+    assert _wired(None, repo).returncode == 2  # no project dir: the git toplevel of the cwd
+    assert _wired(tmp_path / "nowhere", repo).returncode == 2  # a stale project dir: the toplevel
+
+
+def test_wired_command_fails_closed_when_no_hook_is_found(tmp_path: Path) -> None:
+    result = _wired(tmp_path, tmp_path)
+    assert result.returncode == 2
+    assert "not found" in result.stderr

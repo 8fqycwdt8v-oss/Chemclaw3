@@ -81,6 +81,9 @@ source_unset_only "$RUN_DIR/lane-env.sh"
 # chart ships, and LIVE-8's lesson is exactly that: a configuration only production sets is a
 # configuration nothing tests.
 export CHEMCLAW_SERVICE_HOST="${CHEMCLAW_SERVICE_HOST:-127.0.0.1}"
+# The worker health/metrics servers (ports 9000-9004, 9010+) default to 0.0.0.0 in observability.py; a live lane
+# on a developer Mac must not expose them to the LAN (Brain review 2026-11-21 found *:9000-9013 listening).
+export CHEMCLAW_WORKER_METRICS_HOST="${CHEMCLAW_WORKER_METRICS_HOST:-127.0.0.1}"
 # This lane's model gateway is `chemclaw.cli.mock_llm` on loopback, started below, and every
 # process that makes model calls now refuses to boot on a loopback `llm_base_url` unless the
 # posture is *stated* (`core/llm_gateway.refuse_unconfigured_llm_gateway`). Stated here, once, for
