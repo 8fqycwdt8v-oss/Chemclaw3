@@ -648,6 +648,27 @@ def pytest_runtest_makereport(
     return report
 
 
+def _report_reruns(terminalreporter: TerminalReporter) -> None:
+    """Name each test CI re-ran and the first line of why it failed the first time.
+
+    `--reruns 2` turns a flaky test green and, by itself, throws the failure away: the log keeps a
+    bare `RERUN` marker, so the next person cannot tell a timing bound from a race. This keeps the
+    one line that does, once per test, so a flake is fixed from the log instead of from a guess.
+    """
+    seen: dict[str, str] = {}
+    for report in terminalreporter.stats.get("rerun", []):
+        crash = getattr(getattr(report, "longrepr", None), "reprcrash", None)
+        message = getattr(crash, "message", None) or str(getattr(report, "longrepr", ""))
+        seen.setdefault(report.nodeid, " ".join(message.split())[:300])
+    if not seen:
+        return
+    terminalreporter.write_sep(
+        "=", f"{len(seen)} test(s) failed once and passed on a re-run", yellow=True
+    )
+    for nodeid, why in sorted(seen.items()):
+        terminalreporter.write_line(f"{nodeid}: {why}")
+
+
 def pytest_terminal_summary(terminalreporter: TerminalReporter) -> None:
     """Say plainly which failures were timeouts, and how much of the suite never ran.
 
@@ -663,6 +684,7 @@ def pytest_terminal_summary(terminalreporter: TerminalReporter) -> None:
     _report_public_schema_shadowing(terminalreporter)
     _report_sibling_skips(terminalreporter)
     _report_slow_fork_skips(terminalreporter)
+    _report_reruns(terminalreporter)
     timed_out = sorted(
         report.nodeid
         for report in terminalreporter.stats.get("failed", [])

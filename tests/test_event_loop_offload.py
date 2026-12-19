@@ -558,9 +558,15 @@ def test_expanding_a_hub_note_assembles_its_neighbours_off_the_event_loop(
     async def _expand() -> None:
         views.append(await graph_tools.expand_note("hub", 1))
 
-    stall_ms, loop_thread = _worst_loop_stall(_expand)
+    # A pass that holds the loop does so on every pass (~700 ms at this size); a scheduler
+    # preemption on a loaded runner lands on one pass. The least of three names the first, not
+    # the second, so the bound can stay far under the regression and still not flake.
+    passes = [_worst_loop_stall(_expand) for _ in range(3)]
+    stall_ms = min(stall for stall, _thread in passes)
+    loop_thread = passes[-1][1]
 
-    (view,) = views
+    view = views[-1]
+    assert len(views) == len(passes)
     assert len(view.neighbors) == _HUB_NEIGHBOURS, "a retired compound stands for its successor"
     assert {ref.id for ref in view.neighbors if ref.id.startswith("s")} == {
         f"s{i}" for i in range(0, _HUB_NEIGHBOURS, retired_every)
