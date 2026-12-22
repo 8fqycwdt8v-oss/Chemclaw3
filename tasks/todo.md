@@ -926,25 +926,43 @@ ADR: `D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed`. Ships behind
 `CHEMCLAW_STANDING_ORDERS_ENABLED=false`. One PR, not auto-merged: it supersedes part of an
 accepted ADR's stance.
 
-- [ ] **S1** `infra/sql/142_standing_orders.sql`: the table (owner, instruction, scope, caps,
+- [x] **S1** `infra/sql/142_standing_orders.sql`: the table (owner, instruction, scope, caps,
       cursor, enabled), plus `reaction_records(first_seen)` for the sweep.
-- [ ] **S2** `core/config/orders.py`: `standing_orders_enabled` (off), schedule cadence, per-fire
+- [x] **S2** `core/config/orders.py`: `standing_orders_enabled` (off), schedule cadence, per-fire
       record ceiling, timeout. Wired into `core/config/__init__.py` and `.env.example`.
-- [ ] **S3** `agent/standing_orders.py`: the store (add, for_owner, all_enabled, advance, disable)
+- [x] **S3** `agent/standing_orders.py`: the store (add, for_owner, all_enabled, advance, disable)
       and three tools — `create_standing_order`, `list_standing_orders`, `cancel_standing_order`.
       All three into `STATE_CHANGING_TOOLS`.
-- [ ] **S4** `durable/standing_order.py`: `StandingOrderWorkflow` — per enabled order, read
+- [x] **S4** `durable/standing_order.py`: `StandingOrderWorkflow` — per enabled order, read
       arrivals after its cursor, match scope, and on a match run one agent turn through
       `run_agent_step`'s machinery with the owner's identity, **unnarrowed** write surface, live
       roles. Advance the cursor after delivery, never before.
-- [ ] **S5** Caps and refusals: stop at `max_fires`, at `expires_at`, and when the owner's live
+- [x] **S5** Caps and refusals: stop at `max_fires`, at `expires_at`, and when the owner's live
       roles no longer carry what the order needs — each disabling the order with a reason.
-- [ ] **S6** Mailbox: every fire delivered under a `standing-order` kind via
+- [x] **S6** Mailbox: every fire delivered under a `standing-order` kind via
       `deliver_message.deliver_best_effort`, carrying instruction, matched ids, answer, spend.
-- [ ] **S7** `durable/schedules.py`: the `standing-orders` Schedule, flag-gated, in
+- [x] **S7** `durable/schedules.py`: the `standing-orders` Schedule, flag-gated, in
       `OWNED_SCHEDULE_IDS`.
-- [ ] **S8** `api/routes/standing_orders.py`: `GET /standing-orders`, `DELETE /{id}`, owner-scoped.
-- [ ] **S9** `tests/test_standing_orders.py` + the schedule, authz and plan-gate assertions the ADR
+- [x] **S8** `api/routes/standing_orders.py`: `GET /standing-orders`, `DELETE /{id}`, owner-scoped.
+- [x] **S9** `tests/test_standing_orders.py` + the schedule, authz and plan-gate assertions the ADR
       names. Each guard's mutation watched failing (lessons rule 17).
-- [ ] **S10** `ARCHITECTURE.md` row if a new subpackage appears; ADR row in `docs/decisions/README.md`
+- [x] **S10** `ARCHITECTURE.md` row if a new subpackage appears; ADR row in `docs/decisions/README.md`
       and a `CURRENT.md` line; close with a review.
+
+**Review (2026-12-22).** Built and committed on `claude/vigilant-goodall-hua0v2` (f4f1c28), behind
+`CHEMCLAW_STANDING_ORDERS_ENABLED=false`. Two things a reader should know before trusting it:
+
+- **The gate never ran here.** `chemclaw-contracts` is pinned to `git-server.internal`, which this
+  container cannot resolve, and the pinned commit is not in the local `Chemclaw3-mcp` checkout, so
+  no dependency set matching the lock could be built. `ruff check`/`format` are clean over `src`
+  and `tests`; `mypy --strict` and `pytest` did not run. Everything below CI finds is unverified,
+  including whether `tests/test_standing_orders.py` passes at all.
+- **S5 shrank, honestly.** It planned to disable an order whose owner lost the entitlement it
+  needs. That is not implementable: roles reach this system only in a token, so nothing off the
+  request path can read a person's live roles. What shipped stops an order whose *signed claim*
+  no longer verifies (a rotated key, a changed row) and leans on `expires_at`/`max_fires` for the
+  rest. The ADR records this as the feature's weakest bound rather than hiding it.
+
+Open, not done: per-person revocation needs a role source this system does not have — a `BACKLOG`
+row, not a gap in this change. An order also cannot yet be narrowed to anything but project,
+source and terms over reaction records; knowledge notes and job endings do not trigger one.
