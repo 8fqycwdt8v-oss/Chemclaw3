@@ -919,3 +919,32 @@ between; the failures are one stale test and three host-load shapes.
 - Not touched: run 831's `replicas` test timeouts (a 123 s Postgres checkpoint write; the cause is
   the kind node's CPU, capped in #753), the hub-expansion and substructure-verify stall bounds
   (they time real work, so the witness does not fit).
+
+## Standing orders — autonomous action on arriving data (owner: "full autonomy", 2026-12-22)
+
+ADR: `D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed`. Ships behind
+`CHEMCLAW_STANDING_ORDERS_ENABLED=false`. One PR, not auto-merged: it supersedes part of an
+accepted ADR's stance.
+
+- [ ] **S1** `infra/sql/142_standing_orders.sql`: the table (owner, instruction, scope, caps,
+      cursor, enabled), plus `reaction_records(first_seen)` for the sweep.
+- [ ] **S2** `core/config/orders.py`: `standing_orders_enabled` (off), schedule cadence, per-fire
+      record ceiling, timeout. Wired into `core/config/__init__.py` and `.env.example`.
+- [ ] **S3** `agent/standing_orders.py`: the store (add, for_owner, all_enabled, advance, disable)
+      and three tools — `create_standing_order`, `list_standing_orders`, `cancel_standing_order`.
+      All three into `STATE_CHANGING_TOOLS`.
+- [ ] **S4** `durable/standing_order.py`: `StandingOrderWorkflow` — per enabled order, read
+      arrivals after its cursor, match scope, and on a match run one agent turn through
+      `run_agent_step`'s machinery with the owner's identity, **unnarrowed** write surface, live
+      roles. Advance the cursor after delivery, never before.
+- [ ] **S5** Caps and refusals: stop at `max_fires`, at `expires_at`, and when the owner's live
+      roles no longer carry what the order needs — each disabling the order with a reason.
+- [ ] **S6** Mailbox: every fire delivered under a `standing-order` kind via
+      `deliver_message.deliver_best_effort`, carrying instruction, matched ids, answer, spend.
+- [ ] **S7** `durable/schedules.py`: the `standing-orders` Schedule, flag-gated, in
+      `OWNED_SCHEDULE_IDS`.
+- [ ] **S8** `api/routes/standing_orders.py`: `GET /standing-orders`, `DELETE /{id}`, owner-scoped.
+- [ ] **S9** `tests/test_standing_orders.py` + the schedule, authz and plan-gate assertions the ADR
+      names. Each guard's mutation watched failing (lessons rule 17).
+- [ ] **S10** `ARCHITECTURE.md` row if a new subpackage appears; ADR row in `docs/decisions/README.md`
+      and a `CURRENT.md` line; close with a review.

@@ -40,6 +40,7 @@ from chemclaw.core.config.labels import LabelSettings
 from chemclaw.core.config.llm import LlmSettings
 from chemclaw.core.config.memory import MemorySettings
 from chemclaw.core.config.observability import ObservabilitySettings
+from chemclaw.core.config.orders import StandingOrderSettings
 from chemclaw.core.config.publish import PublishSettings
 from chemclaw.core.config.reports import ReportSettings
 from chemclaw.core.config.retrieval import (
@@ -78,6 +79,7 @@ __all__ = [
     "DeliverySettings",
     "PublishSettings",
     "ReportSettings",
+    "StandingOrderSettings",
     "RetrievalSettings",
     "RoomSettings",
     "ServiceSettings",
@@ -225,6 +227,7 @@ class Settings(
     DeliverySettings,
     PublishSettings,
     RoomSettings,
+    StandingOrderSettings,
 ):
     """Environment configuration, loaded from process env then a local `.env`.
 

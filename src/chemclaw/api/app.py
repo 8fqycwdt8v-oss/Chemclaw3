@@ -71,6 +71,7 @@ from chemclaw.api.routes import (
     results,
     sessions,
     skills,
+    standing_orders,
     streams,
     turns,
     watches,
@@ -481,6 +482,7 @@ def create_app(
         exhibits,
         calc_artifacts,
         watches,
+        standing_orders,
     ):
         module.register(app)
 

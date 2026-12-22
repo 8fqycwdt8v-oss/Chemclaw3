@@ -2,6 +2,8 @@
 
 **Status:** accepted · **Date:** 2026-10-21
 
+**Superseded-by:** [D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed](D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed.md) (in part)
+
 ## Context
 
 No path starts an agent turn without a human message. A job's ending reaches the chemist as a

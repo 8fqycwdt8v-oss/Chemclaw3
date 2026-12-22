@@ -51,6 +51,7 @@ from chemclaw.durable.observation_jobs import ObservationSynthesisWorkflow
 from chemclaw.durable.orphaned_waits import OrphanedWaitsWorkflow
 from chemclaw.durable.publish_results import PublishResultsWorkflow
 from chemclaw.durable.retention import ExhibitPushPruneWorkflow, RetentionWorkflow
+from chemclaw.durable.standing_order import StandingOrderWorkflow
 from chemclaw.ingest.sources.registry import (
     active_commitment_sources,
     active_ingest_source_names,
@@ -124,6 +125,9 @@ OWNED_SCHEDULE_IDS = frozenset(
         "result-publish",
         "orphaned-waits",
         "exhibit-pushes",
+        # Conditional job: listed so clearing CHEMCLAW_STANDING_ORDERS_ENABLED prunes the
+        # Schedule instead of leaving unsupervised turns firing.
+        "standing-orders",
     }
 )
 
@@ -153,7 +157,8 @@ def planned_schedules() -> list[PlannedSchedule]:
     Pure and side-effect-free (no client), so a test can assert the jobs and cadences without a live
     Temporal server. No Schedule mines knowledge on a timer: the campaign, playbook and
     optimization miners run on demand. What runs on a timer is ingestion, indexing, eviction and
-    retention.
+    retention — and, where a deployment turned it on, `standing-orders`, the one job that
+    reasons and acts rather than moving data (D-2026-12-22).
     """
     eln_every = timedelta(minutes=settings.eln_sync_schedule_minutes)
     schedules: list[PlannedSchedule] = []
@@ -233,6 +238,13 @@ def planned_schedules() -> list[PlannedSchedule]:
     if publishing_enabled():
         publish_every = timedelta(minutes=settings.result_publish_schedule_minutes)
         schedules.append(PlannedSchedule("result-publish", PublishResultsWorkflow, publish_every))
+    # Opt-in, and the only job here that reasons and acts rather than ingesting, indexing or
+    # reporting: each fire is one unsupervised agent turn with its owner's full write surface
+    # (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed). Gated on the flag alone,
+    # because the orders table is per person and an empty one costs one query.
+    if settings.standing_orders_enabled:
+        order_every = timedelta(minutes=settings.standing_order_schedule_minutes)
+        schedules.append(PlannedSchedule("standing-orders", StandingOrderWorkflow, order_every))
     # Opt-in: the observations tier is the one knowledge surface no human reviews before the agent
     # reads it.
     if settings.observations_enabled:
