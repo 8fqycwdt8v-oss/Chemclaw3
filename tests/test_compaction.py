@@ -1396,7 +1396,10 @@ def test_a_maximal_request_at_the_shipped_budget_fits_the_smallest_window_it_tar
     # The head-room between the budget and what the smallest window accepts. A change here is a
     # choice to state: raising the budget spends margin under a window the provider decides, so
     # prefer a narrower prefix to a raise.
-    assert input_ceiling - budget == 4_604, (
+    # 4_604 until standing orders added three tool schemas to every request prefix
+    # (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed): the budget rose by that
+    # measured 780, the window did not, so the margin is what paid for the capability.
+    assert input_ceiling - budget == 3_824, (
         "the margin under the smallest window this stack targets moved; say which of the two "
         "numbers changed and why"
     )

@@ -34,20 +34,19 @@ with workflow.unsafe.imports_passed_through():
     from chemclaw.core import db
     from chemclaw.core.config import settings
     from chemclaw.core.ids import stable_hash
+    from chemclaw.durable.deliver_message import OutboundMessage, deliver_best_effort
+    from chemclaw.durable.digest import digest_channel
+    from chemclaw.durable.notify import notify_session_best_effort
+    from chemclaw.durable.publish import queue_wait_timeout
     from chemclaw.durable.registry import ActivityClass, durable_activity, durable_workflow
+    from chemclaw.durable.retry import retry_for
+    from chemclaw.durable.template_activities import (
+        AgentStepInput,
+        AgentStepResult,
+        StepIdentity,
+        run_agent_step,
+    )
     from chemclaw.kg.search import query_terms
-
-from chemclaw.durable.deliver_message import OutboundMessage, deliver_best_effort
-from chemclaw.durable.digest import digest_channel
-from chemclaw.durable.notify import notify_session_best_effort
-from chemclaw.durable.publish import queue_wait_timeout
-from chemclaw.durable.retry import retry_for
-from chemclaw.durable.template_activities import (
-    AgentStepInput,
-    AgentStepResult,
-    StepIdentity,
-    run_agent_step,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -481,6 +480,10 @@ class StandingOrderWorkflow:
             ),
             start_to_close_timeout=timeout,
             schedule_to_start_timeout=queue_wait_timeout(),
+            # The activity beats; without this the beat is unobserved and a worker that died
+            # mid-turn stays invisible for the whole start-to-close. Same setting a template's
+            # `agent` step uses, because it is the same activity.
+            heartbeat_timeout=timedelta(seconds=settings.template_step_heartbeat_timeout_seconds),
             retry_policy=retry_for(run_agent_step),
         )
         if isinstance(answer, str):

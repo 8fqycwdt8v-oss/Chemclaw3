@@ -259,37 +259,32 @@ async def create_standing_order(
 ) -> str:
     """Let new lab data start work on this chemist's behalf while they are not here.
 
-    **This is the one tool that gives away a decision.** Everything else in this system acts because
-    a person asked in a conversation. An order says: when a reaction record matching this scope
-    lands, run a turn as me, and let it do what it judges necessary — record knowledge, start a
-    calculation, open a campaign, ask a colleague. Nobody approves that turn's plan, because nobody
-    is there. **Saying yes to this tool is saying yes to every turn it will fire.**
+    **This is the one tool that gives away a decision.** An order says: when a reaction record
+    matching this scope lands, run a turn as me, and let it do what it judges necessary — record
+    knowledge, start a calculation, open a campaign, ask a colleague. Nobody approves that turn.
+    **Saying yes to this tool is saying yes to every turn it will fire.**
 
-    So tell the chemist, in the same breath, what they are agreeing to: the instruction as the turn
-    will read it, the scope, how many turns, and until when. If any of those is not what they meant,
-    do not create it. If they asked only to be *told* when something lands, they want `watch_for`,
-    which notifies and acts on nothing.
+    So tell the chemist what they are agreeing to: the instruction as the turn will read it, the
+    scope, how many turns, until when. If any of it is not what they meant, do not create it. If
+    they want only to be *told* when data lands, they want `watch_for`, which acts on nothing.
 
-    An order never reaches backwards: it acts on records arriving after it is signed, never on the
-    corpus. An amended entry is not an arrival. A fire is one turn, not a loop — an order that
-    wants ten things done spends ten of its fires.
+    An order never reaches backwards: only records arriving after it is signed, and an amended
+    entry is not an arrival. A fire is one turn, not a loop.
 
     Args:
-        instruction: What to do when data matches, in the chemist's own words. The fired turn reads
-            this as its task, so it should name an outcome rather than a tool.
-        max_fires: How many turns this order may ever fire. Required, and the honest number is
-            small: a chemist who wants more signs another order after reading what the first did.
+        instruction: What to do when data matches, in the chemist's words; it should name an
+            outcome rather than a tool.
+        max_fires: How many turns this order may ever fire. The honest number is small.
         days: How long the order stands before it expires, in days.
         project: Narrow to one ELN project (optional).
         source: Narrow to one data source (optional).
-        terms: Narrow to records matching these key terms, phrased as `gather_evidence` is
+        terms: Narrow to records matching these key terms, as `gather_evidence` takes them
             (optional).
 
     Returns:
-        Confirmation naming the id, the bounds and the scope — or the reason it was refused.
-        Refused when `max_fires` or `days` is past this deployment's ceiling, when the instruction
-        is empty, and when the deployment has standing orders turned off, in which case nothing is
-        stored: an order nothing will evaluate is a promise nobody keeps.
+        Confirmation naming the id, the bounds and the scope, or the reason it was refused — an
+        empty instruction, a bound past this deployment's ceiling, or standing orders turned off,
+        in which case nothing is stored.
     """
     owner = require_actor()
     if not settings.standing_orders_enabled:

@@ -71,7 +71,7 @@ load_profiles()
 #: profile's allow-list); raise only for capability, by the measured delta, in the pull request that
 #: adds it. The live figure and headroom come from `_report` in the failure message, never from
 #: this comment.
-CEILINGS: dict[str, int] = {"__default__": 73_450}
+CEILINGS: dict[str, int] = {"__default__": 74_230}
 
 #: How much of the floor one tool may be. A schema above this is not expensive, it is *badly
 #: shaped* — the fix is pagination, a narrower argument, or splitting a tool that does two things.

@@ -160,6 +160,15 @@ _NOT_PRUNED: dict[str, str] = {
     "erased with its subject (`agent/leaver.py::_ERASE`)",
     "job_records": "refused: a durable run's evaluation record, which used to expire with "
     "Temporal's history and take a campaign's results with it (D-157)",
+    # The signed consent an unsupervised turn acted under. A reader of `audit_events` can see
+    # what a fire did; only this row says what its owner authorised it to do, so disposing of it
+    # on a clock would leave the act without its warrant. One row per order a person creates,
+    # inert after `standing_order_max_days`, and erased with its subject.
+    "standing_orders": (
+        "refused: the instruction and signed entitlements an unsupervised turn acted under, "
+        "which is what makes a fire in `audit_events` judgeable; one row per order a person "
+        "created, inert once expired, and erased with its subject (`agent/leaver.py::_ERASE`)"
+    ),
     "calculation_results": "refused: evicting a cached result converts a hit into a "
     "recomputation (D-011); bounded by cost policy, not by a clock",
     "bo_campaigns": "refused: the decision space a chemist framed and the history of what was "

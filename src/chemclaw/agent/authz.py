@@ -47,6 +47,12 @@ CORE_EXPENSIVE_ACTIONS: frozenset[str] = frozenset(
         # calls), and its cost scales with `hypothesis_max_field`, a setting rather than the
         # request.
         "rank_competing_hypotheses",
+        # The costliest thing a turn can hand out: not one run but standing authority for up to
+        # `max_fires` unsupervised turns, each with the owner's whole write surface
+        # (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed). Gated here so creating one
+        # needs the coarse trigger gate on every deployment, configured or not. Cancelling is
+        # deliberately not gated: revoking authority must never wait on an approval.
+        "create_standing_order",
     }
 )
 

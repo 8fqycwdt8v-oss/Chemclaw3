@@ -126,6 +126,19 @@ this has to meet before the default moves: both halves spent, and a reader for w
   orders; only cancelling the rows, rotating `role_claim_secret` (deployment-wide) or waiting for
   expiry does. A real revocation path needs a role source this system does not have, and is a
   backlog row rather than a thing this ADR pretends to deliver.
+- **Creating an order is an expensive action; cancelling one is not.**
+  `create_standing_order` joins `CORE_EXPENSIVE_ACTIONS`, so it is gated on every deployment
+  whether or not one is configured — it hands out standing authority for up to `max_fires`
+  unsupervised turns, which is more than any single launcher spends. `cancel_standing_order` is
+  deliberately left ungated: revoking authority must never wait on an approved plan or a role.
+- **Every turn in the system pays for this surface.** The three tool schemas cost a measured 780
+  tokens of the per-request prefix, which is more headroom than the ceiling had. `CEILINGS` rises
+  by that 780, and with it `PREFIX_BOUND`, `agent_context_token_budget`,
+  `agent_tool_result_clear_trigger` and `agent_context_prefix_basis`. The window did not move, so
+  the margin under the smallest model this stack targets falls from 4,604 tokens to 3,824: that
+  margin is what paid for the capability, on every turn, including the turns of deployments that
+  leave standing orders off. Turning the surface off would want withholding the three tools, which
+  this change does not do.
 - Held by: `tests/test_standing_orders.py` (an order fires once per matching arrival, stops at its
   cap and its expiry, is refused when its owner lost the entitlement, and books spend to its owner),
   `tests/test_schedules.py` (the Schedule appears only with the flag and is in the prune namespace),

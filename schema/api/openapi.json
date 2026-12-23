@@ -5086,6 +5086,104 @@
         "title": "StaleRevisionOut",
         "type": "object"
       },
+      "StandingOrderOut": {
+        "description": "One order as its owner reads it back: what it may still do, and why a stopped one stopped.",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "disabled_reason": {
+            "title": "Disabled Reason",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fires_used": {
+            "title": "Fires Used",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
+          },
+          "max_fires": {
+            "title": "Max Fires",
+            "type": "integer"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instruction",
+          "scope",
+          "max_fires",
+          "fires_used",
+          "expires_at",
+          "enabled",
+          "disabled_reason",
+          "created_at",
+          "last_fired_at"
+        ],
+        "title": "StandingOrderOut",
+        "type": "object"
+      },
+      "StandingOrdersOut": {
+        "description": "The caller's orders, oldest first, and whether this deployment fires any of them.\n\n`standing_orders_enabled` false means no sweep exists (`CHEMCLAW_STANDING_ORDERS_ENABLED`): the\nrows are inert, so a surface must not show them as live work.",
+        "properties": {
+          "orders": {
+            "items": {
+              "$ref": "#/components/schemas/StandingOrderOut"
+            },
+            "title": "Orders",
+            "type": "array"
+          },
+          "standing_orders_enabled": {
+            "title": "Standing Orders Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "orders",
+          "standing_orders_enabled"
+        ],
+        "title": "StandingOrdersOut",
+        "type": "object"
+      },
       "StatusEvent": {
         "additionalProperties": false,
         "description": "One recorded lifecycle move: which revision somebody signed off on, and why.\n\nThe header's `status` describes the *head*, and `store.advanced` moves it back to `draft` when\na new revision lands on an approved or executed design — correctly, because an approval is a\nstatement about a document and the document changed. That leaves exactly one question with no\nanswer on the header row, and this is it: which revision a person actually approved, executed\nor abandoned. Only a deliberate move is recorded; an automatic demotion has no actor and no\nreason, and the revision that carries it is already in the history.",
@@ -6202,7 +6300,7 @@
   },
   "info": {
     "title": "Chemclaw",
-    "version": "2.2.0"
+    "version": "2.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -9231,6 +9329,58 @@
           }
         },
         "summary": "Read Versions"
+      }
+    },
+    "/standing-orders": {
+      "get": {
+        "description": "The caller's own standing orders, live and stopped.",
+        "operationId": "list_standing_orders_standing_orders_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandingOrdersOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Standing Orders"
+      }
+    },
+    "/standing-orders/{order_id}": {
+      "delete": {
+        "description": "Delete one of the caller's orders. 404 for an id the caller does not hold.\n\nA turn already running when this lands finishes — it holds no reference to the row — and\nnothing after it starts.",
+        "operationId": "delete_standing_order_standing_orders__order_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "title": "Order Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Standing Order"
       }
     },
     "/watches": {

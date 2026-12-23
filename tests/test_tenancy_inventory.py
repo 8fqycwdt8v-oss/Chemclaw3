@@ -48,6 +48,7 @@ _MINTED: dict[str, str] = {
     "pending_request_answers": f"{_WORKFLOW} and the run id Temporal mints",
     "pending_requests": _WORKFLOW,
     "plan_approvals": _SERIAL,
+    "standing_orders": _SERIAL,
     "plan_authors": f"{_SESSION}, and a hash of that session's plan",
     "projects": "a project id the front door mints (a uuid), never chosen by the client",
     "predictions": f"{_SERIAL}; the prediction's identity is `_KEYED_CONSTRAINTS`",

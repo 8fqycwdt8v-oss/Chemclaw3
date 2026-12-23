@@ -312,6 +312,12 @@ _MUST_FAIL = frozenset(
         # The rule would not require it; removing one is a decision, not a tidy-up.
         "ReactionCorpusWorkflow",
         "ReactionLabelWorkflow",
+        # The one sweep that *acts*. A park hides a fire that already took effect — its turn may
+        # have written knowledge or launched jobs, but its cursor and fire count never settled —
+        # and under SKIP every later sweep is skipped, so the order silently stops acting with no
+        # failed run anywhere to say so. Its owner signed for action, so a failed run is what the
+        # deployment owes them when the acting breaks (`durable/standing_order.py`).
+        "StandingOrderWorkflow",
     }
 )
 

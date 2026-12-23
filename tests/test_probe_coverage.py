@@ -43,6 +43,14 @@ EXEMPT: dict[str, str] = {
     # store.
     "read_exhibit": "an artefact a previous turn made — tests/test_exhibit_tools.py",
     "revise_exhibit": "an artefact a previous turn made — tests/test_exhibit_tools.py",
+    # The standing-order surface. `create_standing_order` is the one tool whose answer is a
+    # standing grant to act unsupervised, so a probe that called it would leave a live order
+    # behind; the other two need one to already exist. Driven against a real store instead.
+    "create_standing_order": (
+        "advance consent a probe must not leave behind — tests/test_standing_orders.py"
+    ),
+    "list_standing_orders": "an order a previous turn made — tests/test_standing_orders.py",
+    "cancel_standing_order": "an order a previous turn made — tests/test_standing_orders.py",
 }
 
 

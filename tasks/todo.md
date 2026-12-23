@@ -966,3 +966,38 @@ accepted ADR's stance.
 Open, not done: per-person revocation needs a role source this system does not have — a `BACKLOG`
 row, not a gap in this change. An order also cannot yet be narrowed to anything but project,
 source and terms over reaction records; knowledge notes and job endings do not trigger one.
+
+**Second review (2026-12-23), after the gate finally ran.** A working environment was built here by
+sourcing `chemclaw-contracts` from the local `Chemclaw3-mcp` checkout and running on Python 3.11
+(the image's), where the lock gives `pint` 0.25.3. The local override was reverted and is not in the
+change. `mypy --strict` passes over all 1212 files. The suite then found **ten real defects** the
+first review had shipped blind, four of them outside any test I wrote:
+
+- `StandingOrderWorkflow` failed Temporal's **sandbox validation** (`http.client` reached through
+  first-party imports left outside `imports_passed_through()`). One refusal raises out of
+  `Worker(...)`, so this would have stopped *every* job on `background-jobs`, not just orders.
+- **No `GRANT`** on `standing_orders`: the feature would have failed with `InsufficientPrivilege`
+  on a split-principal deployment. Added with the three verbs and why each is used.
+- `run_agent_step` was dispatched **without a `heartbeat_timeout`**, so a worker that died
+  mid-turn stayed invisible for the whole start-to-close.
+- `list_standing_orders` had silently joined the **read-only MCP face**; now withheld, for the
+  reason `list_watches` is — it is addressed by the turn's own actor, which a bearer-only caller
+  has not got.
+- Six registry/inventory guards had no entry: the workflow's exception stance, its replay-history
+  gap, the in-process tool list, the tenancy inventory, retention's disposal decision, and probe
+  coverage. Each is now a recorded decision rather than an omission.
+
+Two findings worth carrying beyond this change:
+
+- **The plan gate put `create_standing_order` in the set reachable with no session and no
+  approval.** That was wrong for the one tool that hands out unsupervised authority, so it joins
+  `CORE_EXPENSIVE_ACTIONS` and is gated on every deployment. `cancel_standing_order` stays ungated
+  deliberately: revocation must never wait on an approval.
+- **This surface costs every turn in the system 780 prefix tokens**, measured. Docstrings were
+  narrowed first (137 saved) as `CEILINGS` asks; the rest is a raise, and it spends the margin
+  under the smallest model window from 4,604 to 3,824 — on deployments that leave orders off too.
+  Withholding the three tools when the flag is off would buy that back; it is not done here.
+
+Also found, **not** caused by this change and left alone: `pint` has no upper cap in
+`pyproject.toml`, so a sync on Python 3.12+ installs 0.26.2, whose stricter alias validation makes
+`core/units.py` fail at import and takes the whole suite with it.

@@ -22,7 +22,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.store.memory import InMemoryStore
 from temporalio.service import RPCError, RPCStatusCode
 
-from chemclaw.agent import subscriptions
+from chemclaw.agent import standing_orders, subscriptions
 from chemclaw.agent.activity import ActivityReader
 from chemclaw.agent.behaviour_proposals import PostgresProposalStore, Proposal, content_hash
 from chemclaw.agent.job_launches import PostgresJobLaunchStore
@@ -106,6 +106,7 @@ class Ids:
     watch: str = "0"
     project: str = "P-ACME"
     launch: str = "acme~launch"
+    order: str = "1"
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,21 @@ def _probes(ids: Ids) -> list[Probe]:
         Probe(("POST", "/sessions/{session_id}/fork"), f"/sessions/{s}/fork", 409),
         Probe(("DELETE", "/sessions/{session_id}"), f"/sessions/{ids.second}", 204, last=True),
         Probe(("GET", "/plans/pending"), "/plans/pending", 200, (200,)),
+        # --- standing orders -----------------------------------------------------------
+        Probe(
+            ("GET", "/standing-orders"),
+            "/standing-orders",
+            200,
+            (200,),
+            own_contains=MARKER,
+            foreign_excludes=MARKER,
+        ),
+        Probe(
+            ("DELETE", "/standing-orders/{order_id}"),
+            f"/standing-orders/{ids.order}",
+            204,
+            last=True,
+        ),
         # --- members -------------------------------------------------------------------------
         Probe(
             ("GET", "/sessions/{session_id}/members"),
@@ -686,6 +702,19 @@ async def _seed(world: World, monkeypatch: pytest.MonkeyPatch, skills: InMemoryS
         ids.project = project.id
         ids.launch = f"acme~launch-{ids.session}"
         await PostgresJobLaunchStore().register(ids.launch, ids.session, PERSON, "calc", "")
+        ids.order = str(
+            await standing_orders.create(
+                PERSON,
+                ["chemist"],
+                f"{MARKER} watch for degradant arrivals",
+                scope_project=None,
+                scope_source=None,
+                scope_terms="",
+                max_fires=1,
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+                max_records=1,
+            )
+        )
     return ids
 
 

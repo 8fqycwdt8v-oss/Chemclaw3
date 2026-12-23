@@ -19,6 +19,7 @@ The Postgres-backed halves skip without a database (`tests/pg.py`); the rest are
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import SecretStr
 
 from chemclaw.agent import standing_orders
 from chemclaw.agent.authz import READ_ONLY_TOOLS, STATE_CHANGING_TOOLS, side_effecting_tools
@@ -166,11 +167,18 @@ def test_a_correctly_signed_order_is_not_stopped(monkeypatch: pytest.MonkeyPatch
     Without it the test above would pass just as well against a function that stopped everything.
     """
     monkeypatch.setattr(settings, "entra_required", True)
+    # A real signing key, so the control actually exercises verification. Skipping instead (which
+    # an earlier version of this test did when `role_claim_secret` was empty) left the test above
+    # unguarded: it would pass against an `_entitlement_stop` that stopped every order.
+    monkeypatch.setattr(settings, "role_claim_secret", SecretStr("test-signing-key"))
     roles = ["chemist"]
     claim = sign_roles("chemist-1", roles)
-    if not claim:
-        pytest.skip("role claims are unsigned on this configuration, so there is nothing to verify")
+    assert claim, "signing is configured, so a claim must be produced"
     assert _entitlement_stop(_order(roles=roles, role_claim=claim)) is None
+    # And the same key still refuses a claim signed for somebody else, so verification is bound to
+    # the actor rather than merely to the roles.
+    other = sign_roles("chemist-2", roles)
+    assert _entitlement_stop(_order(roles=roles, role_claim=other)) is not None
 
 
 def test_authorization_being_open_does_not_stop_an_unsigned_order(
