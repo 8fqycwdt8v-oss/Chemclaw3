@@ -668,6 +668,10 @@ async def test_the_erase_statements_are_valid_sql() -> None:
         "session_events",
         "session_turns",
         "subscriptions",
+        # A standing order is one person's advance consent to act, which is as personal as a
+        # preference and cites no evidence; what its turns already did survives in the audit
+        # trail and in any knowledge they wrote.
+        "standing_orders",
         "user_preferences",
         "budget_usage",
         "request_buckets",

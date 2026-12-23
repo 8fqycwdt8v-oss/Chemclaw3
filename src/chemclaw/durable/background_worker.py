@@ -53,6 +53,7 @@ from chemclaw.durable import publish_results as _publish_results  # noqa: F401
 from chemclaw.durable import reembed as _reembed  # noqa: F401
 from chemclaw.durable import report_workflow as _report_workflow  # noqa: F401
 from chemclaw.durable import retention as _retention  # noqa: F401
+from chemclaw.durable import standing_order as _standing_order  # noqa: F401
 from chemclaw.durable import template_activities as _template_activities  # noqa: F401
 from chemclaw.durable import template_job as _template_job  # noqa: F401
 from chemclaw.durable.registry import describe, registered_activities, registered_workflows

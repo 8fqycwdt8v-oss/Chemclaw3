@@ -105,6 +105,12 @@ _EXPECTED_INPROCESS_TOOLS = {
     "create_exhibit",
     "revise_exhibit",
     "read_exhibit",
+    # Standing orders (`D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed`). In-process
+    # because an order is a grant over this deployment's own agent turns — no bundle owns it — and
+    # the row it writes is read by a core sweep, never by a connector.
+    "create_standing_order",
+    "list_standing_orders",
+    "cancel_standing_order",
 }
 
 

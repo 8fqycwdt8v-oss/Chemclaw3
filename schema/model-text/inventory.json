@@ -22,16 +22,16 @@
   "overlay": null,
   "profile": "default",
   "prefix": {
-    "tool_schemas": 64727,
+    "tool_schemas": 65507,
     "instructions": 3986,
     "skill_descriptions": 3283,
     "middleware_prompts": 584,
-    "total": 72580
+    "total": 73360
   },
   "totals": {
     "every-request": {
-      "entries": 181,
-      "tokens": 72644
+      "entries": 184,
+      "tokens": 73424
     },
     "conditional": {
       "entries": 18,
@@ -650,6 +650,18 @@
       ]
     },
     {
+      "id": "doc:cancel_standing_order",
+      "kind": "tool-docstring",
+      "owner": "src/chemclaw/agent/standing_orders.py:cancel_standing_order",
+      "residence": "every-request",
+      "tokens": 78,
+      "chars": 296,
+      "sha256": "67039112e0a3c22d",
+      "also_counted_in": [
+        "tool:cancel_standing_order"
+      ]
+    },
+    {
       "id": "doc:check_against_specification",
       "kind": "tool-docstring",
       "owner": "src/chemclaw/agent/analytical_tools.py:check_against_specification",
@@ -755,6 +767,18 @@
       "sha256": "58913313af7d3649",
       "also_counted_in": [
         "tool:create_exhibit"
+      ]
+    },
+    {
+      "id": "doc:create_standing_order",
+      "kind": "tool-docstring",
+      "owner": "src/chemclaw/agent/standing_orders.py:create_standing_order",
+      "residence": "every-request",
+      "tokens": 398,
+      "chars": 1573,
+      "sha256": "604a759fa3873e16",
+      "also_counted_in": [
+        "tool:create_standing_order"
       ]
     },
     {
@@ -1064,6 +1088,18 @@
       "sha256": "4eefc99773388a03",
       "also_counted_in": [
         "tool:list_attachments"
+      ]
+    },
+    {
+      "id": "doc:list_standing_orders",
+      "kind": "tool-docstring",
+      "owner": "src/chemclaw/agent/standing_orders.py:list_standing_orders",
+      "residence": "every-request",
+      "tokens": 75,
+      "chars": 283,
+      "sha256": "94f8950638bb1940",
+      "also_counted_in": [
+        "tool:list_standing_orders"
       ]
     },
     {
@@ -4154,6 +4190,15 @@
       "sha256": "4d567d7618d12f2f"
     },
     {
+      "id": "tool:cancel_standing_order",
+      "kind": "tool-schema",
+      "owner": "src/chemclaw/agent/standing_orders.py:cancel_standing_order",
+      "residence": "every-request",
+      "tokens": 134,
+      "chars": 518,
+      "sha256": "1c10871132e9a09c"
+    },
+    {
       "id": "tool:check_against_specification",
       "kind": "tool-schema",
       "owner": "src/chemclaw/agent/analytical_tools.py:check_against_specification",
@@ -4296,6 +4341,15 @@
       "tokens": 284,
       "chars": 1120,
       "sha256": "7beabf16e14e268f"
+    },
+    {
+      "id": "tool:create_standing_order",
+      "kind": "tool-schema",
+      "owner": "src/chemclaw/agent/standing_orders.py:create_standing_order",
+      "residence": "every-request",
+      "tokens": 533,
+      "chars": 2116,
+      "sha256": "50fa133302cb337c"
     },
     {
       "id": "tool:draft_experiment_protocol",
@@ -4467,6 +4521,15 @@
       "tokens": 279,
       "chars": 1099,
       "sha256": "baf47e57cc13dcb5"
+    },
+    {
+      "id": "tool:list_standing_orders",
+      "kind": "tool-schema",
+      "owner": "src/chemclaw/agent/standing_orders.py:list_standing_orders",
+      "residence": "every-request",
+      "tokens": 113,
+      "chars": 436,
+      "sha256": "ca3fa8b99e757868"
     },
     {
       "id": "tool:list_watches",

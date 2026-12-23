@@ -54,7 +54,7 @@ class AgentSettings(BaseSettings):
     # `tests/test_context_floor.PREFIX_BOUND` + `BUDGET_THREAD_ALLOWANCE`, which must fit within
     # the smallest target window (128k) - `llm_max_tokens`; `tests/test_compaction.py`
     # (`BUDGET_THREAD_ALLOWANCE`, `SMALLEST_TARGET_WINDOW`) asserts it.
-    agent_context_token_budget: int = Field(default=119_300, ge=1)
+    agent_context_token_budget: int = Field(default=120_080, ge=1)
     # The share of a *declared* `llm_context_window_tokens` the conversation budget may use when the
     # deployment sets neither `agent_context_token_budget` nor `agent_tool_result_clear_trigger`.
     # The two defaults above are sized for a 128k window; on a 1M-window model they cleared tool
@@ -73,13 +73,13 @@ class AgentSettings(BaseSettings):
     # `context.trigger_floored`. Derived default: `tests/test_context_floor.PREFIX_BOUND` +
     # `tests/test_compaction.CLEAR_TRIGGER_THREAD_ALLOWANCE`, asserted in
     # `tests/test_compaction.py`.
-    agent_tool_result_clear_trigger: int = Field(default=111_600, ge=1)
+    agent_tool_result_clear_trigger: int = Field(default=112_380, ge=1)
     # The prefix the two thresholds above were derived for, and the most of it they are charged. A
     # deployment binding more bundles than the chart pays the excess in spend rather than thread
     # (logged once as `context.prefix_over_basis`); a declared `llm_context_window_tokens` is still
     # charged the whole prefix. Equal to `tests/test_context_floor.PREFIX_BOUND`
     # (`tests/test_compaction.py` asserts it).
-    agent_context_prefix_basis: int = Field(default=83_700, ge=0)
+    agent_context_prefix_basis: int = Field(default=84_480, ge=0)
     # Budgets are in billed tokens but counted with a chars/4 estimator whose error depends on
     # content (tool JSON undercounts badly). `agent/context_budget.py` converts by the ratio of the
     # provider's reported `input_tokens` to the estimate, clamped so it only tightens. One sample

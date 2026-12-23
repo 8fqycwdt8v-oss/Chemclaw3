@@ -265,6 +265,11 @@ BEGIN
     -- of a leaver's launches (`agent/leaver.py`). Projects and placements are created, renamed,
     -- moved and removed by their owner through `/projects` and `PATCH /sessions/{id}`.
     EXECUTE format('GRANT INSERT, UPDATE, DELETE ON job_launches TO %I', app_role);
+
+    -- Standing orders (`142_standing_orders.sql`): a chemist signs one (INSERT), the sweep spends a
+    -- fire and advances the cursor, and a failed entitlement check disables it in place (UPDATE),
+    -- and the owner cancels one or a leaver's orders go with them (DELETE).
+    EXECUTE format('GRANT INSERT, UPDATE, DELETE ON standing_orders TO %I', app_role);
     EXECUTE format('GRANT INSERT, UPDATE, DELETE ON projects, session_placement TO %I', app_role);
 
     -- `budget_usage` holds all three for three distinct writes, and none of them is a retention

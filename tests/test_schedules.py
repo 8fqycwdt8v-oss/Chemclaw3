@@ -54,6 +54,7 @@ from chemclaw.durable.schedules import (
     describe_schedules,
     planned_schedules,
 )
+from chemclaw.durable.standing_order import StandingOrderWorkflow
 from tests.temporal_env import start_local_env_or_skip
 
 
@@ -129,9 +130,15 @@ def test_the_digest_schedule_is_dropped_when_a_deployment_turns_digests_off() ->
 
 
 def test_no_scheduled_job_opens_a_pull_request() -> None:
-    """No scheduled job writes knowledge: knowledge never arrives on a timer.
+    """No scheduled job *mines* knowledge: the three miners never run on a timer.
 
-    Asserted over whatever `planned_schedules()` returns, so a later note-writing Schedule fails.
+    Asserted over whatever `planned_schedules()` returns, so a later miner Schedule fails.
+
+    Narrower than it reads: a standing order's fired turn holds `record_knowledge_note`, so a
+    deployment with `standing_orders_enabled` does let a note arrive without a person asking
+    in that moment (D-2026-12-22). What stays true is this list — a Schedule that scans the
+    corpus and opens pull requests for whatever it finds, on nobody's behalf. An order acts on
+    one named chemist's advance instruction, bounded and counted.
     """
     proposing = {
         CampaignSynthesisWorkflow,
@@ -230,6 +237,7 @@ def test_planned_ids_stay_inside_owned_namespace(monkeypatch: pytest.MonkeyPatch
         "retention_enabled",
         "observations_enabled",
         "check_in_enabled",
+        "standing_orders_enabled",
     ):
         monkeypatch.setattr(settings, flag, True)
     monkeypatch.setattr(settings, "retention_session_events_days", 30)
@@ -247,8 +255,8 @@ def test_planned_ids_stay_inside_owned_namespace(monkeypatch: pytest.MonkeyPatch
 
     # The guard is only worth anything if the plan is actually full — an empty plan is a subset of
     # everything. Every conditional job in this file is enabled above, beside the one that is not
-    # conditional at all, which makes fifteen.
-    assert len(planned) == 15, (
+    # conditional at all, which makes sixteen.
+    assert len(planned) == 16, (
         f"the plan is not fully enabled, so the subset below is vacuous: {sorted(planned)}"
     )
     assert planned <= OWNED_SCHEDULE_IDS, (
@@ -918,3 +926,33 @@ def test_a_chains_own_outcome_is_reported_and_not_its_heads() -> None:
         "the chain was killed by its run timeout; reporting its head would say "
         f"{head_status}, which is what a healthy hand-off looks like"
     )
+
+
+def test_standing_orders_are_scheduled_only_where_a_deployment_turned_them_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one job that reasons and acts has to be switched on deliberately, and ships off.
+
+    Both directions, because "off by default" and "on when asked" are two claims: a hard-wired
+    Schedule would satisfy neither reading of the first
+    (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed).
+    """
+    monkeypatch.setattr(settings, "standing_orders_enabled", False)
+    assert StandingOrderWorkflow not in {p.workflow for p in planned_schedules()}
+    monkeypatch.setattr(settings, "standing_orders_enabled", True)
+    monkeypatch.setattr(settings, "standing_order_schedule_minutes", 120.0)
+    plan = planned_schedules()
+    orders = next(p for p in plan if p.workflow is StandingOrderWorkflow)
+    assert orders.schedule_id == "standing-orders"
+    assert orders.interval == timedelta(minutes=120)
+    assert len({p.schedule_id for p in plan}) == len(plan)  # still unique
+
+
+def test_the_standing_order_schedule_can_be_pruned_when_it_is_turned_back_off() -> None:
+    """Its id is in the prune namespace, so clearing the flag stops a Schedule already created.
+
+    Stated on its own as well as inside the namespace guard: an unregistered id would leave
+    unsupervised turns firing after an operator believed they had turned them off, which is the
+    worst failure this feature has.
+    """
+    assert "standing-orders" in OWNED_SCHEDULE_IDS

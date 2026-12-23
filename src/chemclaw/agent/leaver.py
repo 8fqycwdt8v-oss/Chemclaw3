@@ -171,6 +171,7 @@ _ERASE: tuple[tuple[str, str], ...] = (
         f"OR session_id IN ({_SESSION_SCOPED})",
     ),
     ("subscriptions", "DELETE FROM subscriptions WHERE owner = ANY(%(actors)s)"),
+    ("standing_orders", "DELETE FROM standing_orders WHERE owner = ANY(%(actors)s)"),
     ("user_preferences", "DELETE FROM user_preferences WHERE owner = ANY(%(actors)s)"),
     # Erasable: a rate-limiting counter, not a record of the science. `turn_costs` stays retained as
     # the spend record.

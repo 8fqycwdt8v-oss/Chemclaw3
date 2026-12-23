@@ -919,3 +919,85 @@ between; the failures are one stale test and three host-load shapes.
 - Not touched: run 831's `replicas` test timeouts (a 123 s Postgres checkpoint write; the cause is
   the kind node's CPU, capped in #753), the hub-expansion and substructure-verify stall bounds
   (they time real work, so the witness does not fit).
+
+## Standing orders — autonomous action on arriving data (owner: "full autonomy", 2026-12-22)
+
+ADR: `D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed`. Ships behind
+`CHEMCLAW_STANDING_ORDERS_ENABLED=false`. One PR, not auto-merged: it supersedes part of an
+accepted ADR's stance.
+
+- [x] **S1** `infra/sql/142_standing_orders.sql`: the table (owner, instruction, scope, caps,
+      cursor, enabled), plus `reaction_records(first_seen)` for the sweep.
+- [x] **S2** `core/config/orders.py`: `standing_orders_enabled` (off), schedule cadence, per-fire
+      record ceiling, timeout. Wired into `core/config/__init__.py` and `.env.example`.
+- [x] **S3** `agent/standing_orders.py`: the store (add, for_owner, all_enabled, advance, disable)
+      and three tools — `create_standing_order`, `list_standing_orders`, `cancel_standing_order`.
+      All three into `STATE_CHANGING_TOOLS`.
+- [x] **S4** `durable/standing_order.py`: `StandingOrderWorkflow` — per enabled order, read
+      arrivals after its cursor, match scope, and on a match run one agent turn through
+      `run_agent_step`'s machinery with the owner's identity, **unnarrowed** write surface, live
+      roles. Advance the cursor after delivery, never before.
+- [x] **S5** Caps and refusals: stop at `max_fires`, at `expires_at`, and when the owner's live
+      roles no longer carry what the order needs — each disabling the order with a reason.
+- [x] **S6** Mailbox: every fire delivered under a `standing-order` kind via
+      `deliver_message.deliver_best_effort`, carrying instruction, matched ids, answer, spend.
+- [x] **S7** `durable/schedules.py`: the `standing-orders` Schedule, flag-gated, in
+      `OWNED_SCHEDULE_IDS`.
+- [x] **S8** `api/routes/standing_orders.py`: `GET /standing-orders`, `DELETE /{id}`, owner-scoped.
+- [x] **S9** `tests/test_standing_orders.py` + the schedule, authz and plan-gate assertions the ADR
+      names. Each guard's mutation watched failing (lessons rule 17).
+- [x] **S10** `ARCHITECTURE.md` row if a new subpackage appears; ADR row in `docs/decisions/README.md`
+      and a `CURRENT.md` line; close with a review.
+
+**Review (2026-12-22).** Built and committed on `claude/vigilant-goodall-hua0v2` (f4f1c28), behind
+`CHEMCLAW_STANDING_ORDERS_ENABLED=false`. Two things a reader should know before trusting it:
+
+- **The gate never ran here.** `chemclaw-contracts` is pinned to `git-server.internal`, which this
+  container cannot resolve, and the pinned commit is not in the local `Chemclaw3-mcp` checkout, so
+  no dependency set matching the lock could be built. `ruff check`/`format` are clean over `src`
+  and `tests`; `mypy --strict` and `pytest` did not run. Everything below CI finds is unverified,
+  including whether `tests/test_standing_orders.py` passes at all.
+- **S5 shrank, honestly.** It planned to disable an order whose owner lost the entitlement it
+  needs. That is not implementable: roles reach this system only in a token, so nothing off the
+  request path can read a person's live roles. What shipped stops an order whose *signed claim*
+  no longer verifies (a rotated key, a changed row) and leans on `expires_at`/`max_fires` for the
+  rest. The ADR records this as the feature's weakest bound rather than hiding it.
+
+Open, not done: per-person revocation needs a role source this system does not have — a `BACKLOG`
+row, not a gap in this change. An order also cannot yet be narrowed to anything but project,
+source and terms over reaction records; knowledge notes and job endings do not trigger one.
+
+**Second review (2026-12-23), after the gate finally ran.** A working environment was built here by
+sourcing `chemclaw-contracts` from the local `Chemclaw3-mcp` checkout and running on Python 3.11
+(the image's), where the lock gives `pint` 0.25.3. The local override was reverted and is not in the
+change. `mypy --strict` passes over all 1212 files. The suite then found **ten real defects** the
+first review had shipped blind, four of them outside any test I wrote:
+
+- `StandingOrderWorkflow` failed Temporal's **sandbox validation** (`http.client` reached through
+  first-party imports left outside `imports_passed_through()`). One refusal raises out of
+  `Worker(...)`, so this would have stopped *every* job on `background-jobs`, not just orders.
+- **No `GRANT`** on `standing_orders`: the feature would have failed with `InsufficientPrivilege`
+  on a split-principal deployment. Added with the three verbs and why each is used.
+- `run_agent_step` was dispatched **without a `heartbeat_timeout`**, so a worker that died
+  mid-turn stayed invisible for the whole start-to-close.
+- `list_standing_orders` had silently joined the **read-only MCP face**; now withheld, for the
+  reason `list_watches` is — it is addressed by the turn's own actor, which a bearer-only caller
+  has not got.
+- Six registry/inventory guards had no entry: the workflow's exception stance, its replay-history
+  gap, the in-process tool list, the tenancy inventory, retention's disposal decision, and probe
+  coverage. Each is now a recorded decision rather than an omission.
+
+Two findings worth carrying beyond this change:
+
+- **The plan gate put `create_standing_order` in the set reachable with no session and no
+  approval.** That was wrong for the one tool that hands out unsupervised authority, so it joins
+  `CORE_EXPENSIVE_ACTIONS` and is gated on every deployment. `cancel_standing_order` stays ungated
+  deliberately: revocation must never wait on an approval.
+- **This surface costs every turn in the system 780 prefix tokens**, measured. Docstrings were
+  narrowed first (137 saved) as `CEILINGS` asks; the rest is a raise, and it spends the margin
+  under the smallest model window from 4,604 to 3,824 — on deployments that leave orders off too.
+  Withholding the three tools when the flag is off would buy that back; it is not done here.
+
+Also found, **not** caused by this change and left alone: `pint` has no upper cap in
+`pyproject.toml`, so a sync on Python 3.12+ installs 0.26.2, whose stricter alias validation makes
+`core/units.py` fail at import and takes the whole suite with it.

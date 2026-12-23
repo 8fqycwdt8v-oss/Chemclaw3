@@ -46,6 +46,11 @@ UNCOVERED_BACKGROUND_WORKFLOWS = frozenset(
         "ElnSyncWorkflow",
         "EvalDriftWorkflow",
         "NoteReindexWorkflow",
+        # New in `D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed`. It earns a
+        # fixture at the first change to its command sequence, as the entries above do; a
+        # recorded history needs a driver that seeds orders and stubs the agent turn, which
+        # `recorded_workflow_histories.py` does not yet have.
+        "StandingOrderWorkflow",
         # New with `kg_store=dual`; a one-activity workflow that earns a fixture at the first
         # change to its command sequence, as `NoteReindexWorkflow` does.
         "KgCompareWorkflow",

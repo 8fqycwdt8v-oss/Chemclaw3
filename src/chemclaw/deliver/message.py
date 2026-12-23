@@ -103,7 +103,16 @@ class Message(BaseModel):
     #: What produced this, so a delivery can be joined back to the run that caused it. A `Literal`
     #: because the file driver builds a filename from it; an arbitrary string could escape the
     #: outbox.
-    kind: Literal["digest", "awaiting", "job-result", "report", "work-check-in"] = "digest"
+    kind: Literal[
+        "digest",
+        "awaiting",
+        "job-result",
+        "report",
+        "work-check-in",
+        # What an unsupervised turn did on the owner's behalf, so a standing order is never
+        # mistaken for news about the corpus (D-2026-12-22).
+        "standing-order",
+    ] = "digest"
     #: The turn or job this came from, for the same join. Never rendered to the recipient.
     correlation_id: str = ""
     #: The files this message carries. Bounded, because a driver writes them outside the cluster.

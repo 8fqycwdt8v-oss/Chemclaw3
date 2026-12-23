@@ -50,6 +50,10 @@ WITHHELD: dict[str, str] = {
         "than a capability, and the reason this list exists rather than a comment"
     ),
     "list_watches": "one person's standing queries, addressed by the turn's own actor",
+    "list_standing_orders": (
+        "one person's standing authority to act, addressed by the turn's own actor — and a "
+        "disclosure of what this deployment does unsupervised and on whose behalf"
+    ),
     "recall_preferences": "how one chemist likes to work, addressed by the turn's own actor",
     # About this deployment's people rather than its chemistry.
     "assemble_evidence_pack": (

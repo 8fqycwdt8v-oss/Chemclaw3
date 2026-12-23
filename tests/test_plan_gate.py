@@ -264,6 +264,9 @@ def test_a_blank_session_id_is_no_session_rather_than_a_session_of_its_own(
 _UNGATED_WITHOUT_A_SESSION = frozenset(
     {
         "attach_plate_results",
+        # Revocation, deliberately ungated: stopping a standing order must never wait on an
+        # approved plan or a role. Creating one is gated instead (`CORE_EXPENSIVE_ACTIONS`).
+        "cancel_standing_order",
         "compose_workflow",
         "draft_experiment_protocol",
         "forget_preference",

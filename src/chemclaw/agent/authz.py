@@ -47,6 +47,12 @@ CORE_EXPENSIVE_ACTIONS: frozenset[str] = frozenset(
         # calls), and its cost scales with `hypothesis_max_field`, a setting rather than the
         # request.
         "rank_competing_hypotheses",
+        # The costliest thing a turn can hand out: not one run but standing authority for up to
+        # `max_fires` unsupervised turns, each with the owner's whole write surface
+        # (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed). Gated here so creating one
+        # needs the coarse trigger gate on every deployment, configured or not. Cancelling is
+        # deliberately not gated: revoking authority must never wait on an approval.
+        "create_standing_order",
     }
 )
 
@@ -81,6 +87,11 @@ STATE_CHANGING_TOOLS: frozenset[str] = (
             "forget_preference",  # deletes from user_preferences
             "watch_for",  # writes subscriptions
             "stop_watching",  # deletes from subscriptions
+            # Advance consent for unsupervised turns with a full write surface, so this is the
+            # one tool whose approval stands in for every plan gate those turns will not get
+            # (D-2026-12-22-a-standing-order-is-autonomy-a-chemist-signed).
+            "create_standing_order",  # writes standing_orders
+            "cancel_standing_order",  # deletes from standing_orders
             "request_development_report",  # starts a durable report workflow
             "synthesize_memory",  # starts a corpus scan that opens knowledge PRs
             # Starts a durable wait that commits somebody else's time, which the plan gate should
@@ -194,6 +205,9 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "estimate_stability_trend",
         "get_durable_job_status",
         "list_attachments",
+        # Reads the person's own orders, including what each has already spent acting
+        # unsupervised. Reading what you consented to must never need an approved plan.
+        "list_standing_orders",
         "list_watches",
         "read_attachment",
         "recall_preferences",

@@ -32,15 +32,15 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
 def test_no_declared_window_keeps_the_128k_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """Undeclared means the smallest target window, so the shipped numbers stand."""
     result = _settings(monkeypatch)
-    assert result.agent_context_token_budget == 119_300
-    assert result.agent_tool_result_clear_trigger == 111_600
+    assert result.agent_context_token_budget == 120_080
+    assert result.agent_tool_result_clear_trigger == 112_380
 
 
 def test_a_128k_window_keeps_the_defaults_too(monkeypatch: pytest.MonkeyPatch) -> None:
     """The defaults were derived for exactly this window; declaring it changes nothing."""
     result = _settings(monkeypatch, LLM_CONTEXT_WINDOW_TOKENS="128000")
-    assert result.agent_context_token_budget == 119_300
-    assert result.agent_tool_result_clear_trigger == 111_600
+    assert result.agent_context_token_budget == 120_080
+    assert result.agent_tool_result_clear_trigger == 112_380
 
 
 def test_a_one_million_window_gets_a_budget_that_does_not_clear_at_128k(
@@ -50,10 +50,10 @@ def test_a_one_million_window_gets_a_budget_that_does_not_clear_at_128k(
     result = _settings(monkeypatch, LLM_CONTEXT_WINDOW_TOKENS=str(_ONE_M))
 
     assert result.agent_context_token_budget == int(_ONE_M * 0.4)
-    assert result.agent_context_token_budget > 3 * 111_600
+    assert result.agent_context_token_budget > 3 * 112_380
     assert result.agent_tool_result_clear_trigger < result.agent_context_token_budget
     ratio = result.agent_tool_result_clear_trigger / result.agent_context_token_budget
-    assert ratio == pytest.approx(111_600 / 119_300, abs=1e-4)
+    assert ratio == pytest.approx(112_380 / 120_080, abs=1e-4)
     # The reply still fits: budget + max reply tokens is inside the window.
     assert result.agent_context_token_budget + result.llm_max_tokens < _ONE_M
 
@@ -67,7 +67,7 @@ def test_an_explicit_budget_is_never_overridden(monkeypatch: pytest.MonkeyPatch)
     )
     assert result.agent_context_token_budget == 200_000
     assert result.agent_tool_result_clear_trigger == pytest.approx(
-        200_000 * 111_600 / 119_300, abs=2
+        200_000 * 112_380 / 120_080, abs=2
     )
 
 

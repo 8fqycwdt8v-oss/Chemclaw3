@@ -675,6 +675,10 @@ _ACTOR_SCOPED_ONLY: dict[str, str] = {
     "store": "an agent memory outlives the session it was written in — that is what it is for",
     "store_vectors": "the embedding half of the same memory",
     "subscriptions": "a standing query belongs to the person, not to one conversation",
+    "standing_orders": (
+        "an order is the person's advance consent and outlives the conversation that signed "
+        "it; deleting one conversation must not silently stop work they agreed to"
+    ),
     # A folder is the person's, holding conversations they were let into as well as their own;
     # deleting one conversation removes its placement (`session_placement`) and not the folder.
     "projects": "a project is the person's own folder, and outlives any conversation filed in it",
