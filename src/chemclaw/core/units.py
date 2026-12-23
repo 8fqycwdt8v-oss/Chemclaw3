@@ -239,6 +239,28 @@ def _is_word(form: str) -> bool:
     return form.isalpha() and form.islower() and len(form) > 2
 
 
+def _pint_can_hold(spelling: str) -> bool:
+    """Whether pint accepts `spelling` as a unit's symbol or alias.
+
+    A lone `%` or a plain name. Anything with a space or an operator (`kJ/mol`, `area%`) lives only
+    in this module's lookup table, because newer pint releases refuse to define it.
+    """
+    return spelling == "%" or all(char.isalnum() or char in "_°" for char in spelling)
+
+
+def _for_pint(definition: str) -> str:
+    """The definition line without the spellings pint cannot hold.
+
+    Name and value are untouched. A symbol pint cannot hold becomes `_`, pint's "no symbol".
+    """
+    name, value, *forms = (part.strip() for part in definition.split("="))
+    if not forms:
+        return definition
+    symbol, *aliases = forms
+    kept = [alias for alias in aliases if _pint_can_hold(alias)]
+    return " = ".join([name, value, symbol if _pint_can_hold(symbol) else "_", *kept])
+
+
 def _dimension_of(name: str) -> Dimension:
     """The `Dimension` pint derived for a unit, refusing anything this module has not declared.
 
@@ -275,7 +297,7 @@ def _build() -> None:
     for line in _PREFIX_DEFINITIONS:
         _UREG.define(line)
     for definition in _DEFS:
-        _UREG.define(definition.definition)
+        _UREG.define(_for_pint(definition.definition))
 
     prefixes = dict(_forms(line) for line in _PREFIX_DEFINITIONS)
     # The unit each dimension is measured against: the one declared `[dimension]`.
@@ -320,8 +342,8 @@ def _build() -> None:
             # Every spelling pint can hold must reach this unit through pint, or the generator and
             # registry disagree.
             for spelling in spellings:
-                if " " in spelling:
-                    continue  # a pint name may not contain one; `_Def.spellings` says so
+                if not _pint_can_hold(spelling):
+                    continue  # resolved by `_UNITS` alone
                 if _UREG.get_name(spelling) != pint_name:
                     raise UnitError(  # pragma: no cover - caught at import
                         f"{spelling!r} means {pint_name!r} here and "

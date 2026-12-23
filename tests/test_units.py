@@ -5,8 +5,11 @@ must be distinguishable. Three groups: conversions checked against independently
 refusals checked in both directions, and the wiring where the ledger's unit meets the reported one.
 """
 
+import re
+
 import pytest
 
+from chemclaw.core import units
 from chemclaw.core.units import (
     ELECTRONVOLT_TO_KJ,
     HARTREE_TO_KCAL,
@@ -448,3 +451,21 @@ def test_parse_quantity_reads_a_comma_that_cannot_be_a_thousands_separator(
     assert parsed.value == pytest.approx(value)
     assert parsed.unit.symbol == unit
     assert not has_ambiguous_comma(text)
+
+
+def test_pint_is_only_given_spellings_every_supported_release_accepts() -> None:
+    """Newer pint refuses a symbol or alias holding an operator, and the import would fail with it.
+
+    The lock installs an older pint below Python 3.12, so only this line stops one slipping back in
+    where the suite cannot see the refusal.
+    """
+    for definition in units._DEFS:
+        forms = units._forms(units._for_pint(definition.definition))[1]
+        refused = [f for f in forms if f != "%" and re.search(r"[^\w°]", f)]
+        assert not refused, f"{definition.symbol}: pint would be given {refused}"
+
+
+def test_a_spelling_pint_cannot_hold_still_parses() -> None:
+    """Withholding a spelling from pint must not withhold it from a chemist."""
+    for spelling in ("%w/w", "area%", "kcal/mol", "mmol/L", "µg/mL", "log10(mol/l)"):
+        assert units.parse_unit(spelling)
